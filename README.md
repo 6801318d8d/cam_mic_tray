@@ -19,8 +19,12 @@ no installer and no administrator rights.
   | black `OFF` | microphone and webcam turned off by the light (see below) |
   | magenta `!` | the devices cannot be read; the error is in `errors.log` |
 
-- **Frame around every monitor** while a device is in use: a thin line around each screen,
-  red for the microphone, blue for the webcam, purple for both. Clicks go through it.
+- **Frame around every monitor** while a device is in use: a thick line around each screen,
+  red for the microphone, blue for the webcam, magenta for both, that slowly pulses.
+- **Message above every window**, at the top of each screen: "In use - Microphone:
+  app.exe", in the same colour.
+- Clicks go through the frame and the message. In the settings you can hide either of them,
+  and change the frame's thickness and pulse and the three colours.
 - **Log**: one row per session in `cam_mic_log.csv`, with start, stop, seconds, device type,
   device name and the program's path.
 - **Question after N minutes**: after N minutes of continuous use of the microphone or the
@@ -93,7 +97,7 @@ In `%LOCALAPPDATA%\cam_mic_tray` on Windows, in `~/.local/state/cam_mic_tray` on
 | File | Content |
 | --- | --- |
 | `cam_mic_log.csv` | one row per session: `start`, `stop`, `seconds`, `type` (Microphone or Webcam), `device`, `program` |
-| `settings.json` | N minutes, X seconds, and what "Reconnect" must undo |
+| `settings.json` | N minutes, X seconds, the frame's settings, and what "Reconnect" must undo |
 | `errors.log` | errors, with their traceback |
 
 ## How it works
