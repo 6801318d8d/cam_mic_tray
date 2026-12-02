@@ -93,6 +93,8 @@ def poll():
             if not started:
                 backend.start()
                 started = True
+                if warning := getattr(backend, "WARNING", None):  # a watch that cannot run: said once, not "broken"
+                    error(warning)
             SNAPSHOT.update(sessions=frozenset(backend.sessions()), error=None)
         except Exception:
             SNAPSHOT["error"] = traceback.format_exc()
@@ -733,6 +735,10 @@ def selftest():
     assert backend_linux.x11_readers(seen, 11.9) == {("screen", "X11", 4321)}  # not this very process, nor 55
     assert backend_linux.x11_readers(seen, 12.5) == set()  # 2 seconds after the last read
     assert backend.program(os.getpid()) != f"PID {os.getpid()}"
+    if sys.platform == "win32":  # a GDI read: the Type our own read logged; seen for GDI_SECONDS after the latest
+        assert backend.gdi_read(0x80000007, 0x80000007) and not backend.gdi_read(0x80000007, None)
+        assert not backend.gdi_read(0x7, 0x80000007)
+        assert backend.gdi_readers({1: 100.0, 2: 90.0}, 100.0 + backend.GDI_SECONDS - 0.5) == {1}
     app = QApplication.instance() or QApplication([])
     five = datetime.timedelta(minutes=5)
     assert alarm_due(None, True, t0, 5) == (False, t0 + five)  # the first one after N minutes
@@ -755,6 +761,8 @@ def selftest():
     time.sleep(2)
     assert SNAPSHOT["error"] is None, SNAPSHOT["error"]
     print(f"selftest ok; in use now: {set(SNAPSHOT['sessions']) or 'nothing'}")
+    if warning := getattr(backend, "WARNING", None):
+        print(warning)
 
 
 if __name__ == "__main__":

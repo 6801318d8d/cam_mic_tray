@@ -59,12 +59,15 @@ grey.**
 
 - **Windows**: the light sees captures made through Windows.Graphics.Capture and through
   Desktop Duplication (DXGI), the two ways browsers and Teams share the screen (tested with
-  ffmpeg's `gfxcapture` and `ddagrab`). It does not see programs that copy the screen with GDI
-  (BitBlt), for example `ffmpeg -f gdigrab`: Windows reports those reads only to programs
-  running as administrator (an ETW trace of the Win32k provider), and the light does not ask
-  for administrator rights. Remote-desktop and recording tools (AnyDesk, TeamViewer, OBS, some
-  Zoom modes) may use any of the three ways: **we have not tested them**, nor Meet or Discord.
-  Teams' screen sharing is seen (through Desktop Duplication).
+  ffmpeg's `gfxcapture` and `ddagrab`). Programs that copy the screen with GDI (BitBlt), for
+  example `ffmpeg -f gdigrab` or .NET's `CopyFromScreen`, are seen only if Windows lets the
+  light read its event traces: when your account is in the "Performance Log Users" group, or
+  when the light runs as administrator. To join the group, run once, as administrator,
+  `net localgroup "Performance Log Users" <your user name> /add`, then sign out and in again.
+  Without it, GDI captures are not seen, and `errors.log` says so once. Remote-desktop and
+  recording tools (AnyDesk, TeamViewer, OBS, some Zoom modes) may use any of the three ways:
+  **we have not tested them**, nor Meet or Discord. Teams' screen sharing is seen (through
+  Desktop Duplication).
 - **Windows**: a capture by a program run as administrator, or by another user, is seen, but
   its program cannot be named or closed: it shows as "unknown program".
 - **Linux**: the light sees screen sharing through KWin's PipeWire screencast (the portal that
@@ -146,12 +149,14 @@ In `%LOCALAPPDATA%\cam_mic_tray` on Windows, in `~/.local/state/cam_mic_tray` on
 | --- | --- | --- |
 | microphone in use | WASAPI audio sessions in the Active state on every capture device | PipeWire/PulseAudio recording streams (`pactl -f json list source-outputs`), monitor sources and paused streams excluded |
 | webcam in use | Media Foundation's sensor activity monitor (`MFCreateSensorActivityMonitor`) | processes holding `/dev/video*` open (`/proc/<pid>/fd`) |
-| screen shared | <ul><li>**Windows.Graphics.Capture**: the per-user service `CaptureService_<id>` runs while any capture does, and the program is the one with a thread started in `GraphicsCapture.dll`</li><li>**Desktop Duplication**: the graphics kernel's list of the processes duplicating each monitor (`D3DKMTEscape` with `D3DKMT_ESCAPE_OUTPUTDUPL_SNAPSHOT`, an idea taken from [ScreenLight](https://github.com/Zephkek/ScreenLight))</li></ul> | <ul><li>**Wayland (KWin)**: KWin's PipeWire nodes `kwin-screencast-*` and the clients linked to them (`pw-dump`)</li><li>**X11 session**: the requests that read the screen (GetImage, MIT-SHM's ShmGetImage, CopyArea from the root window), copied to the light by the X server's RECORD extension, and their process from X-Resource (python-xlib)</li></ul> |
+| screen shared | <ul><li>**Windows.Graphics.Capture**: the per-user service `CaptureService_<id>` runs while any capture does, and the program is the one with a thread started in `GraphicsCapture.dll`</li><li>**Desktop Duplication**: the graphics kernel's list of the processes duplicating each monitor (`D3DKMTEscape` with `D3DKMT_ESCAPE_OUTPUTDUPL_SNAPSHOT`, an idea taken from [ScreenLight](https://github.com/Zephkek/ScreenLight))</li><li>**GDI**: each read of the screen logs an event of Windows' Win32k provider (event 1, with the same `Type` as the 1-pixel read the light makes at start), received through a real-time ETW session, as ScreenLight does too</li></ul> | <ul><li>**Wayland (KWin)**: KWin's PipeWire nodes `kwin-screencast-*` and the clients linked to them (`pw-dump`)</li><li>**X11 session**: the requests that read the screen (GetImage, MIT-SHM's ShmGetImage, CopyArea from the root window), copied to the light by the X server's RECORD extension, and their process from X-Resource (python-xlib)</li></ul> |
 | microphone off | mute every capture device | `pactl set-source-mute` on every microphone |
 | webcam or screen sharing off | end the process (TerminateProcess) | SIGTERM to the process |
 
 The devices are read twice a second, in a thread of their own (on Windows, the programs that
-capture the screen every 5 seconds while a capture runs); the interface is Qt (PySide6).
+capture the screen every 5 seconds while a capture runs; GDI reads as Windows reports them,
+1-2 seconds late, and a program counts as reading for 5 seconds after its latest read); the
+interface is Qt (PySide6).
 
 ## Limits
 
