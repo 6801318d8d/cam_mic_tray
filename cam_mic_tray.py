@@ -6,27 +6,28 @@
 #   "comtypes; sys_platform == 'win32'",
 # ]
 # ///
-"""Taskbar light for microphone and webcam use, a CSV log of every session, and an automatic
-cut-off after N minutes of continuous use. Windows 11 and Linux (KDE Plasma, Fedora).
+"""Taskbar light for microphone, webcam and screen-sharing use, a CSV log of every session, and an
+automatic cut-off after N minutes of continuous use. Windows 11 and Linux (KDE Plasma, Fedora).
 
 The light, in the notification area:
   - grey dot: nothing in use;
-  - square blinking red/yellow with a microphone, a camera or both: something in use (hover it for the
-    programs); a pulsing frame around every monitor (red microphone, blue webcam, magenta both)
+  - square blinking red/yellow with a screen, a camera or a microphone: something in use, the first of
+    these in that order (hover it for all the programs); a pulsing frame around every monitor (red
+    microphone, blue webcam, orange screen sharing, magenta several)
     and a message at the top of each, above every window ("In use - Microphone: app.exe"); in the
     settings: frame shown or not, its thickness and pulse, the message shown or not, the colours;
-  - black OFF: microphone or webcam cut off; menu "Reconnect microphone and webcam" restores them;
+  - black OFF: devices cut off; menu "Reconnect microphone, webcam and screen" restores them;
   - magenta "!": the devices cannot be read (see the error log), so a broken light never
     looks like "all off".
-Menu: Settings, Reconnect microphone and webcam, Open log, Quit. A left click opens the settings.
+Menu: Settings, Reconnect microphone, webcam and screen, Open log, Quit. A left click opens the settings.
 
 Question and cut-off (settings: after N minutes, default 10, or never; X seconds, default 30):
-after N minutes of continuous use of the microphone or the webcam, a window on top of the
+after N minutes of continuous use of the microphone, the webcam or screen sharing, a window on top of the
 others asks "Are you still using them?" with a countdown. "Yes" starts the N minutes again; "No",
 closing the window, or no answer within X seconds turns everything off:
   - microphone: every microphone is muted (programs keep running and record silence);
-  - webcam: the program streaming from it is closed, and so is any program that turns it on
-    until "Reconnect".
+  - webcam and screen sharing: the programs using them are closed, and so is any program that
+    turns them on until "Reconnect".
 "Reconnect" and "Quit" undo the cut, and so does the next start if the light was killed.
 
 Files, in %LOCALAPPDATA%\\cam_mic_tray (Windows) or ~/.local/state/cam_mic_tray (Linux):
@@ -52,10 +53,10 @@ if sys.platform.startswith("linux"):
     # XWayland: the frame needs absolute positions and stay-on-top, which Wayland gives no window
     os.environ.setdefault("QT_QPA_PLATFORM", "xcb")
 
-from PySide6.QtCore import QLockFile, QPoint, Qt, QTimer
+from PySide6.QtCore import QLockFile, QPoint, QPointF, QRectF, QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QGuiApplication, QIcon, QPainter, QPalette, QPen, QPixmap, QPolygon
-from PySide6.QtWidgets import (QApplication, QCheckBox, QColorDialog, QDialog, QDialogButtonBox, QHBoxLayout, QLabel,
-                               QMenu, QPushButton, QSpinBox, QSystemTrayIcon, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QApplication, QCheckBox, QColorDialog, QDialog, QFrame, QHBoxLayout, QLabel, QMenu,
+                               QPushButton, QSpinBox, QSystemTrayIcon, QToolButton, QVBoxLayout, QWidget)
 
 import backend_linux
 
@@ -64,8 +65,9 @@ if sys.platform == "win32":
 else:
     backend = backend_linux
 
-DEVICES = {"microphone": "Microphone", "webcam": "Webcam"}
-COLOURS = {"MIC": "#ff0000", "CAM": "#00a2ff", "M+C": "#ff00ff"}
+DEVICES = {"microphone": "Microphone", "webcam": "Webcam", "screen": "Screen"}
+LABELS = {"microphone": "MIC", "webcam": "CAM", "screen": "SCR"}  # keys of COLOURS and of the tray icons
+COLOURS = {"MIC": "#ff0000", "CAM": "#00a2ff", "SCR": "#ff8c00", "M+C": "#ff00ff"}  # M+C: several devices
 TITLE = "Microphone and webcam light"
 DIR = (Path(os.environ["LOCALAPPDATA"]) if sys.platform == "win32"
        else Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state")) / "cam_mic_tray"
@@ -141,32 +143,6 @@ def icons():
         p.end()
         return QIcon(pm)
 
-    def symbol(label, bg, fg):
-        """A microphone, a camera, or both side by side, as large as the square: the tray shows it at ~20 px."""
-        pm = QPixmap(64, 64)
-        pm.fill(QColor(bg))
-        p = QPainter(pm)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.setPen(QPen(QColor(fg), 6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-        p.setBrush(QColor(fg))
-        for kind, x, y, scale in {"MIC": [("mic", 0, 0, 1)], "CAM": [("cam", 0, 0, 1)],
-                                  "M+C": [("mic", -2, 14, 0.55), ("cam", 29, 14, 0.55)]}[label]:
-            p.save()
-            p.translate(x, y)
-            p.scale(scale, scale)
-            if kind == "mic":
-                p.drawRoundedRect(22, 4, 20, 32, 10, 10)  # capsule
-                p.setBrush(Qt.BrushStyle.NoBrush)
-                p.drawArc(12, 12, 40, 36, 180 * 16, 180 * 16)  # the U around it
-                p.drawLine(32, 48, 32, 58)
-                p.drawLine(20, 58, 44, 58)
-            else:
-                p.drawRoundedRect(4, 18, 38, 28, 6, 6)  # body
-                p.drawPolygon(QPolygon([QPoint(44, 32), QPoint(60, 20), QPoint(60, 44)]))  # lens
-            p.restore()
-        p.end()
-        return QIcon(pm)
-
     idle = QPixmap(64, 64)
     idle.fill(Qt.GlobalColor.transparent)
     p = QPainter(idle)
@@ -176,8 +152,40 @@ def icons():
     p.drawEllipse(18, 18, 28, 28)
     p.end()
     return {"idle": QIcon(idle), "error": square("!", "#ff00ff", "white"), "off": square("OFF", "black", "white"),
-            **{(label, phase): symbol(label, *colours)
-               for label in COLOURS for phase, colours in enumerate([("#e00000", "white"), ("#ffd800", "black")])}}
+            **{(label, phase): QIcon(symbol(label, *colours))
+               for label in LABELS.values() for phase, colours in enumerate([("#e00000", "white"), ("#ffd800", "black")])}}
+
+
+def symbol(label, bg, fg, radius=0):
+    """One device drawn as large as the square (the tray shows it at ~20 px): microphone, camera, screen,
+    or "+" for several; the tray icons, and the colour swatches of the settings."""
+    pm = QPixmap(64, 64)
+    pm.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor(bg))
+    p.drawRoundedRect(pm.rect(), radius, radius)
+    p.setPen(QPen(QColor(fg), 6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+    p.setBrush(QColor(fg))
+    if label == "MIC":
+        p.drawRoundedRect(22, 4, 20, 32, 10, 10)  # capsule
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawArc(12, 12, 40, 36, 180 * 16, 180 * 16)  # the U around it
+        p.drawLine(32, 48, 32, 58)
+        p.drawLine(20, 58, 44, 58)
+    elif label == "CAM":
+        p.drawRoundedRect(4, 18, 38, 28, 6, 6)  # body
+        p.drawPolygon(QPolygon([QPoint(44, 32), QPoint(60, 20), QPoint(60, 44)]))  # lens
+    elif label == "SCR":
+        p.drawRoundedRect(6, 8, 52, 34, 4, 4)  # display
+        p.drawLine(32, 44, 32, 53)  # stand
+        p.drawLine(18, 56, 46, 56)
+    else:
+        p.drawLine(32, 14, 32, 50)
+        p.drawLine(14, 32, 50, 32)
+    p.end()
+    return pm
 
 
 class Frame:
@@ -242,60 +250,181 @@ class Frame:
                 w.setWindowOpacity(level)
 
 
+def text(words, points=0, bold=False, secondary=False):
+    """A label in the platform's font: some points larger or smaller, semibold, or in the grey of secondary text."""
+    w = QLabel(words, wordWrap=True)
+    font = w.font()
+    font.setPointSizeF(font.pointSizeF() + points)
+    if bold:
+        font.setWeight(QFont.Weight.DemiBold)
+    w.setFont(font)
+    if secondary:
+        palette = w.palette()
+        for group in (QPalette.ColorGroup.Active, QPalette.ColorGroup.Inactive):  # disabled keeps its own grey
+            grey = palette.color(group, QPalette.ColorRole.WindowText)
+            grey.setAlphaF(0.65)  # contrast 6:1 or more, on light and dark themes
+            palette.setColor(group, QPalette.ColorRole.WindowText, grey)
+        w.setPalette(palette)
+    return w
+
+
+class Switch(QCheckBox):
+    """An on/off switch: a check box drawn as a pill, so keyboard and screen readers treat it as one."""
+
+    def sizeHint(self):
+        return QSize(50, 28)
+
+    def hitButton(self, pos):
+        return self.rect().contains(pos)
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        group = QPalette.ColorGroup.Normal if self.isEnabled() else QPalette.ColorGroup.Disabled
+        ink, accent = self.palette().color(group, QPalette.ColorRole.WindowText), self.palette().color(group, QPalette.ColorRole.Accent)
+        track = QRectF(4, (self.height() - 20) / 2, 42, 20)
+        if self.isChecked():
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(accent)
+        else:
+            p.setPen(QPen(ink, 1))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawRoundedRect(track, 10, 10)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(self.palette().color(group, QPalette.ColorRole.HighlightedText) if self.isChecked() else ink)
+        p.drawEllipse(QPointF(track.right() - 10 if self.isChecked() else track.left() + 10, track.center().y()), 6, 6)
+        if self.hasFocus() and self.window().testAttribute(Qt.WidgetAttribute.WA_KeyboardFocusChange):
+            p.setPen(QPen(ink, 2))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRoundedRect(track.adjusted(-3, -3, 3, 3), 13, 13)  # keyboard focus only, as Windows does
+
+
+class Card(QFrame):
+    """A rounded panel of settings rows with a line between them, in the platform's colours."""
+
+    def __init__(self):
+        super().__init__()
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 2, 0, 2)
+        layout.setSpacing(0)
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        line = QColor(self.palette().color(QPalette.ColorRole.WindowText))
+        line.setAlphaF(0.12)
+        p.setPen(QPen(line, 1))
+        p.setBrush(self.palette().color(QPalette.ColorRole.Base))
+        p.drawRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 8, 8)
+        rows = [w for w in self.children() if isinstance(w, QWidget)]
+        for w in rows[:-1]:
+            y = w.geometry().bottom() + 1
+            p.drawLine(QPointF(16, y), QPointF(self.width() - 16, y))
+
+
 class SettingsDialog(QDialog):
-    def __init__(self, settings):
+    """Two panels of settings, saved as they change (changed() gets values())."""
+
+    def __init__(self, settings, changed=lambda values: None):
         super().__init__()
         self.setWindowTitle("Settings - " + TITLE)
+        self.setWindowIcon(QIcon(symbol("MIC", "#e00000", "white", 12)))
+        self.changed = changed
         minutes = settings["ask_after_minutes"]
-        self.minutes = QSpinBox(minimum=1, maximum=24 * 60, value=minutes or DEFAULTS["ask_after_minutes"],
-                                suffix=" minutes of continuous use")
+        self.frame, self.pulse, self.note = (Switch(checked=settings[key]) for key in ("frame", "frame_pulse", "note"))
+        self.ask = Switch(checked=minutes is not None)
+        self.px = QSpinBox(minimum=1, maximum=50, value=settings["frame_px"], suffix=" px")
+        self.minutes = QSpinBox(minimum=1, maximum=24 * 60, value=minutes or DEFAULTS["ask_after_minutes"], suffix=" minutes")
         self.seconds = QSpinBox(minimum=5, maximum=600, value=settings["answer_seconds"], suffix=" seconds")
-        self.never = QCheckBox("Never ask, never turn off automatically")
-        for box in (self.minutes, self.seconds):
-            self.never.toggled.connect(box.setDisabled)
-            box.setDisabled(minutes is None)
-        self.never.setChecked(minutes is None)
-        self.frame = QCheckBox("Show a frame around every monitor while they are in use", checked=settings["frame"])
-        self.px = QSpinBox(minimum=1, maximum=50, value=settings["frame_px"], suffix=" px thick")
-        self.pulse = QCheckBox("Animate the frame (it pulses)", checked=settings["frame_pulse"])
-        self.note = QCheckBox("Show a message above every window while they are in use", checked=settings["note"])
-        self.colours, colours = dict(settings["frame_colours"]), QHBoxLayout()
-        colours.addWidget(QLabel("Colours (click to change):"))
-        for label, name in (("MIC", "Microphone"), ("CAM", "Webcam"), ("M+C", "Both")):
-            button = QPushButton(name)
+        for spin in (self.px, self.minutes, self.seconds):
+            spin.setMinimumWidth(130)
+        self.colours, swatches = {**COLOURS, **settings["frame_colours"]}, QWidget()
+        row = QHBoxLayout(swatches)
+        row.setContentsMargins(0, 0, 0, 0)
+        for label, name in (("MIC", "Microphone"), ("CAM", "Webcam"), ("SCR", "Screen sharing"), ("M+C", "Several")):
+            button = QToolButton(text=name, autoRaise=True, iconSize=QSize(36, 36),
+                                 toolButtonStyle=Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+            button.setToolTip(f"Change the colour for {name.lower()}")
             self.paint(button, label)
             button.clicked.connect(lambda checked=False, b=button, l=label: self.pick(b, l))
-            colours.addWidget(button)
-        for w in (self.px, self.pulse):
-            self.frame.toggled.connect(w.setEnabled)
-            w.setEnabled(settings["frame"])
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
+            row.addWidget(button)
+
         layout = QVBoxLayout(self)
-        for w in (QLabel("Ask me whether I am still using the microphone and webcam after:"), self.minutes,
-                  QLabel("and turn everything off if I do not answer Yes within:"), self.seconds, self.never,
-                  QLabel("Turning off means: every microphone is muted (programs stay open and record\n"
-                         "silence); the program using the webcam is closed, and so is any program that turns\n"
-                         "it on again, until you choose \"Reconnect microphone and webcam\" in the menu."),
-                  self.frame, self.px, self.pulse, self.note):
-            layout.addWidget(w)
-        layout.addLayout(colours)
-        layout.addWidget(buttons)
+        layout.setContentsMargins(24, 20, 24, 20)
+        layout.setSpacing(8)
+        layout.addWidget(text("While a device is in use", 2, bold=True))
+        card = self.card(layout)
+        self.row(card, "Frame around every monitor", "A coloured border along the edges of each screen.", self.frame)
+        frame_rows = [self.row(card, "Thickness", "", self.px, indent=True),
+                      self.row(card, "Pulse", "The frame fades in and out every 2 seconds.", self.pulse, indent=True)]
+        self.row(card, "Message above every window", "Names the device and the program, at the top of each screen.", self.note)
+        self.row(card, "Colours", "Click one to change it.", swatches)
+        layout.addSpacing(12)
+        layout.addWidget(text("Automatic turn-off", 2, bold=True))
+        card = self.card(layout)
+        self.row(card, "Ask whether I am still using them",
+                 "After a stretch of continuous use of the microphone, the webcam or screen sharing. "
+                 "If you do not answer Yes in time, everything turns off.", self.ask)
+        ask_rows = [self.row(card, "Ask after", "Continuous use before the question.", self.minutes, indent=True),
+                    self.row(card, "Answer within", "Time to answer Yes before everything turns off.", self.seconds, indent=True)]
+        layout.addWidget(text("Turning off mutes every microphone (programs keep running and record silence) and closes "
+                              "the programs that use the webcam or share the screen, and any program that turns them on "
+                              "again, until you choose \"Reconnect microphone, webcam and screen\" in the menu.",
+                              -1, secondary=True))
+        layout.addSpacing(12)
+        footer, close = QHBoxLayout(), QPushButton("Close", default=True)
+        close.clicked.connect(self.accept)
+        footer.addWidget(text("Changes are saved as you make them.", -1, secondary=True), 1)
+        footer.addWidget(close)
+        layout.addLayout(footer)
+
+        for switch, rows in ((self.frame, frame_rows), (self.ask, ask_rows)):
+            for w in rows:
+                switch.toggled.connect(w.setEnabled)
+                w.setEnabled(switch.isChecked())
+        for signal in (self.frame.toggled, self.pulse.toggled, self.note.toggled, self.ask.toggled,
+                       self.px.valueChanged, self.minutes.valueChanged, self.seconds.valueChanged):
+            signal.connect(lambda *_: self.changed(self.values()))
+        self.setMinimumWidth(640)
+        self.resize(640, self.heightForWidth(640))  # adjustSize() would size the wrapped texts for a narrower window
+
+    @staticmethod
+    def card(layout):
+        card = Card()
+        layout.addWidget(card)
+        return card
+
+    @staticmethod
+    def row(card, title, description, control, indent=False):
+        """A row of the card: its title and description on the left, the control on the right."""
+        row, words = QWidget(), QVBoxLayout()
+        line = QHBoxLayout(row)
+        line.setContentsMargins(44 if indent else 16, 10, 16, 10)
+        line.setSpacing(16)
+        words.setSpacing(2)
+        words.addWidget(text(title))
+        if description:
+            words.addWidget(text(description, -1, secondary=True))
+        line.addLayout(words, 1)
+        line.setAlignment(words, Qt.AlignmentFlag.AlignVCenter)  # title and description stay together
+        line.addWidget(control, 0, Qt.AlignmentFlag.AlignVCenter)
+        control.setAccessibleName(title)
+        card.layout().addWidget(row)
+        return row
 
     def paint(self, button, label):
         colour = QColor(self.colours[label])
-        button.setStyleSheet(f"background-color: {colour.name()}; color: {'black' if colour.lightness() > 140 else 'white'};"
-                             " padding: 4px 10px;")
+        button.setIcon(QIcon(symbol(label, colour.name(), "black" if colour.lightness() > 140 else "white", 14)))
 
     def pick(self, button, label):
-        colour = QColorDialog.getColor(QColor(self.colours[label]), self, f"Frame colour: {button.text()}")
+        colour = QColorDialog.getColor(QColor(self.colours[label]), self, f"Colour for {button.text().lower()}")
         if colour.isValid():
             self.colours[label] = colour.name()
             self.paint(button, label)
+            self.changed(self.values())
 
     def values(self):
-        return {"ask_after_minutes": None if self.never.isChecked() else self.minutes.value(),
+        return {"ask_after_minutes": self.minutes.value() if self.ask.isChecked() else None,
                 "answer_seconds": self.seconds.value(), "frame": self.frame.isChecked(), "frame_px": self.px.value(),
                 "frame_pulse": self.pulse.isChecked(), "frame_colours": self.colours, "note": self.note.isChecked()}
 
@@ -318,7 +447,8 @@ class Question(QDialog):
             button.clicked.connect(lambda checked=False, said=said: answer(said))
         self.rejected.connect(lambda: answer(False))  # closed without "Yes"
         layout, row = QVBoxLayout(self), QHBoxLayout()
-        layout.addWidget(QLabel(f"The microphone or the webcam has been on for {minutes} minutes.\nAre you still using them?"))
+        layout.addWidget(QLabel(f"The microphone, the webcam or screen sharing has been in use for {minutes} minutes.\n"
+                                "Are you still using them?"))
         layout.addWidget(self.countdown)
         row.addWidget(yes)
         row.addWidget(no)
@@ -338,7 +468,7 @@ class Light:
         self.tray.setToolTip(TITLE)  # the first tooltip also finds our entry in NotifyIconSettings (Windows)
         menu = QMenu()
         menu.addAction("Settings...", self.show_settings)
-        self.reconnect_action = menu.addAction("Reconnect microphone and webcam", self.reconnect)
+        self.reconnect_action = menu.addAction("Reconnect microphone, webcam and screen", self.reconnect)
         menu.addAction("Open log", open_log)
         menu.addSeparator()
         menu.addAction("Quit", self.quit)
@@ -379,24 +509,26 @@ class Light:
                 self.question.countdown.setText(f"If you do not answer Yes, everything turns off in {left:.0f} seconds.")
         elif minutes and live and now - self.since >= datetime.timedelta(minutes=minutes):
             self.ask(minutes, now)
-        if "webcam" in cut:
-            self.close_webcam_users()
+        if cut.keys() & {"webcam", "screen"}:
+            self.close_users()
         live = kinds - cut.keys()
-        label = ("M+C" if len(live) == 2 else "MIC" if "microphone" in live else "CAM") if live else None
+        top = next((kind for kind in ("screen", "webcam", "microphone") if kind in live), None)  # one in the tray
         tip = using = "; ".join(sorted({f"{DEVICES[kind]}: {Path(program).name}"
                                         for (kind, _, _), (_, program) in self.open.items() if kind in live}))
         if cut:
             tip = f"Disconnected: {', '.join(DEVICES[k] for k in cut)} (menu: Reconnect)" + ("; " + tip if tip else "")
-        if label:
-            self.tray.setIcon(self.icons[label, self.tick % 2])
+        if top:
+            self.tray.setIcon(self.icons[LABELS[top], self.tick % 2])
         elif (state := "off" if cut else "idle") != self.shown:
             self.tray.setIcon(self.icons[state])
-        self.shown = "on" if label else "off" if cut else "idle"
+        self.shown = "on" if top else "off" if cut else "idle"
         if (tip := tip[:120] or TITLE) != self.tray.toolTip():  # Windows caps tray tooltips at 127 characters
             self.tray.setToolTip(tip)
         s = self.settings
-        self.frame.show(s["frame_colours"][label] if label and (s["frame"] or s["note"]) else None, s["frame_px"],
-                        s["frame_pulse"], s["frame"], f"In use - {using}" if label and s["note"] else None)
+        colours = {**COLOURS, **s["frame_colours"]}
+        colour = (colours[LABELS[top]] if len(live) == 1 else colours["M+C"]) if top else None
+        self.frame.show(colour if s["frame"] or s["note"] else None, s["frame_px"],
+                        s["frame_pulse"], s["frame"], f"In use - {using}" if top and s["note"] else None)
         self.reconnect_action.setEnabled(bool(cut))
         if hasattr(backend, "promote") and self.tick <= 120 and self.tick % 10 == 1:
             backend.promote(TITLE)  # during the first minute: Explorer adds its entry a moment after the icon
@@ -424,20 +556,21 @@ class Light:
         cut = self.settings["cut"]
         if "microphone" not in cut:
             cut["microphone"] = backend.mute_microphones()
-        cut["webcam"] = True  # step() closes every program that streams from a webcam
+        cut["webcam"] = cut["screen"] = True  # step() closes every program that uses a webcam or captures the screen
         save_settings(self.settings)
-        self.tray.showMessage(TITLE, "Microphone and webcam turned off: microphones muted, webcam programs closed.\n"
-                                     "To turn them on again: menu, Reconnect microphone and webcam.")
+        self.tray.showMessage(TITLE, "Turned off: microphones muted, programs using the webcam or sharing the screen closed.\n"
+                                     "To turn them on again: menu, Reconnect microphone, webcam and screen.")
 
-    def close_webcam_users(self):
+    def close_users(self):
+        """Close every program that uses a webcam or captures the screen while that device is cut."""
         for kind, device, pid in list(self.open):
-            if kind == "webcam" and pid != os.getpid() and pid not in self.closed:
+            if kind in self.settings["cut"].keys() - {"microphone"} and pid != os.getpid() and pid not in self.closed:
                 self.closed.add(pid)
-                why = backend.close_program(pid)
+                why = backend.close_program(pid) if pid else "its program is unknown: elevated, or another user's"
                 program = Path(self.open[kind, device, pid][1]).name
-                self.tray.showMessage(TITLE, f"Webcam disconnected: {program} " +
+                self.tray.showMessage(TITLE, f"{DEVICES[kind]} disconnected: {program} " +
                                       (f"not closed ({why})." if why else "closed.") +
-                                      "\nMenu: Reconnect microphone and webcam.")
+                                      "\nMenu: Reconnect microphone, webcam and screen.")
 
     def reconnect(self):
         cut = self.settings["cut"]
@@ -448,15 +581,18 @@ class Light:
         self.since = None  # the count starts again
 
     def show_settings(self):
-        if self.dialog:
-            self.dialog.raise_()
-            self.dialog.activateWindow()
-            return
-        self.dialog = SettingsDialog(self.settings)
-        if self.dialog.exec():
-            self.settings.update(self.dialog.values())
-            save_settings(self.settings)
-        self.dialog = None
+        """Not modal: a question that comes up meanwhile must stay clickable."""
+        if not self.dialog:
+            self.dialog = SettingsDialog(self.settings, self.apply_settings)
+            # dropped after the signal: deleting the window inside its own signal would crash
+            self.dialog.finished.connect(lambda: QTimer.singleShot(0, lambda: setattr(self, "dialog", None)))
+        self.dialog.show()
+        self.dialog.raise_()
+        self.dialog.activateWindow()
+
+    def apply_settings(self, values):
+        self.settings.update(values)
+        save_settings(self.settings)
 
     def quit(self):
         self.answer(True)  # an open question goes away without turning anything off
@@ -489,12 +625,26 @@ def selftest():
                {"source": 1, "corked": False, "properties": {"application.process.id": "124"}},  # records the speakers
                {"source": 2, "corked": True, "properties": {"application.process.id": "125"}}]  # paused
     assert backend_linux.mic_streams(sources, outputs) == {("microphone", "USB Camera Mic", 123)}
+    node = lambda i, name, client=None: {"id": i, "type": "PipeWire:Interface:Node",
+                                         "info": {"props": {"node.name": name, "client.id": client}}}
+    link = lambda i, out, inp: {"id": i, "type": "PipeWire:Interface:Link", "info": {"output-node-id": out, "input-node-id": inp}}
+    client = lambda i, pid: {"id": i, "type": "PipeWire:Interface:Client", "info": {"props": {"pipewire.sec.pid": pid}}}
+    dump = [node(50, "kwin-screencast-DP-1"), node(60, "webrtc-consume-stream", 70), client(70, 4321),
+            link(80, 50, 60), node(51, "kwin-screencast-thumb"), node(61, "thumb", 71), client(71, 99), link(81, 51, 61)]
+    comm = lambda pid: {4321: "firefox", 99: "plasmashell"}[pid]
+    assert backend_linux.screen_streams(dump, comm) == {("screen", "Screen capture", 4321)}
+    assert backend_linux.screen_streams(dump[:1], comm) == {("screen", "Screen capture", 0)}  # cast, client unknown
+    assert backend_linux.screen_streams(dump[1:3], comm) == set()  # no screencast node
     assert backend.program(os.getpid()) != f"PID {os.getpid()}"
     app = QApplication.instance() or QApplication([])
     custom = {**DEFAULTS, "ask_after_minutes": None, "frame": False, "frame_px": 12, "frame_pulse": False,
               "frame_colours": {**COLOURS, "CAM": "#00ff00"}, "note": False}
     for settings in (DEFAULTS, custom):  # the settings window gives back what it was given
         assert {**settings, **SettingsDialog(settings).values()} == settings
+    seen = []
+    dialog = SettingsDialog(DEFAULTS, seen.append)
+    dialog.ask.click()  # a switch saves at once and greys out the rows that depend on it
+    assert seen[-1]["ask_after_minutes"] is None and not dialog.minutes.parentWidget().isEnabled()
     reader = threading.Thread(target=poll, daemon=True)  # as in the light: a thread of its own
     reader.start()
     time.sleep(2)

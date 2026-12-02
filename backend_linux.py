@@ -6,6 +6,10 @@ Microphones: the recording streams (source-outputs) of PipeWire or PulseAudio, r
 (corked) ones.
 Cameras: the processes holding a /dev/video* device open (from /proc/<pid>/fd), named after
 /sys/class/video4linux/<device>/name. Only your own processes can be seen.
+Screen sharing (KDE Plasma on Wayland): KWin's PipeWire stream nodes, named kwin-screencast-*,
+exist only while something captures the screen or a window; the programs capturing are the
+PipeWire clients linked to them (`pw-dump`, on Fedora in the package pipewire-utils). On X11
+any program can read the screen without a trace, and is not seen.
 """
 
 import json
@@ -72,12 +76,44 @@ def cam_streams():
     return out
 
 
+def screen_streams(objs, comm=lambda pid: Path(f"/proc/{pid}/comm").read_text().strip()):
+    """{("screen", "Screen capture", pid)} from `pw-dump`: the clients linked to a KWin screencast node;
+    pid 0 if one runs but its client cannot be found."""
+    props = lambda o: ((o or {}).get("info") or {}).get("props") or {}
+    by_id = {o.get("id"): o for o in objs}
+    casts = {o["id"] for o in objs
+             if o.get("type", "").endswith(":Node") and str(props(o).get("node.name", "")).startswith("kwin-screencast-")}
+    out = set()
+    for link in objs:
+        info = link.get("info") or {}
+        if link.get("type", "").endswith(":Link") and info.get("output-node-id") in casts:
+            client = by_id.get(int(props(by_id.get(info.get("input-node-id"))).get("client.id") or -1))
+            pid = int(props(client).get("pipewire.sec.pid") or props(client).get("application.process.id") or 0)
+            try:
+                if pid and comm(pid) == "plasmashell":  # taskbar thumbnails of windows, not a capture
+                    continue
+            except OSError:
+                pass
+            out.add(("screen", "Screen capture", pid))
+    return out or ({("screen", "Screen capture", 0)} if casts else set())
+
+
+def _screens():
+    try:
+        dump = subprocess.run(["pw-dump"], capture_output=True, text=True, check=True, timeout=5).stdout
+    except FileNotFoundError:  # pipewire-utils not installed: screen sharing is not watched
+        return set()
+    return screen_streams(json.loads(dump))
+
+
 def sessions():
     sources = json.loads(_pactl("-f", "json", "list", "sources"))
-    return mic_streams(sources, json.loads(_pactl("-f", "json", "list", "source-outputs"))) | cam_streams()
+    return mic_streams(sources, json.loads(_pactl("-f", "json", "list", "source-outputs"))) | cam_streams() | _screens()
 
 
 def program(pid):
+    if not pid:
+        return "unknown program"
     for read in (lambda: os.readlink(f"/proc/{pid}/exe"), lambda: Path(f"/proc/{pid}/comm").read_text().strip()):
         try:
             return read()

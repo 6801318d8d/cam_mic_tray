@@ -10,14 +10,22 @@ LastUsedTimeStop == 0), read by most tools of this kind, is no longer written si
 October 2026 cumulative updates of Windows 11 (also thewh1teagle/vibe issue #1701), so it is
 not used. Its privacy toggle ("Value" = "Deny") is not used either: set in the registry, it
 neither stopped a running stream nor blocked a new one.
+
+Screen sharing: Windows.Graphics.Capture (used by browsers, Teams, the Snipping Tool) runs the
+per-user service CaptureService_<LUID> while any program captures the screen or a window; the
+programs capturing are those with a thread started inside GraphicsCapture.dll. Captures through
+Desktop Duplication (DXGI) or GDI leave no trace a normal user can read, and are not seen.
 """
 
 import ctypes
 import os
 import signal
+import threading
+import time
+import traceback
 import winreg
-from ctypes import HRESULT, POINTER, byref, c_int, create_unicode_buffer
-from ctypes.wintypes import BOOL, FILETIME, HANDLE, LPCWSTR, LPWSTR, ULONG
+from ctypes import HRESULT, POINTER, byref, c_int, c_void_p, create_unicode_buffer
+from ctypes.wintypes import BOOL, DWORD, FILETIME, HANDLE, HMODULE, LONG, LPCWSTR, LPWSTR, ULONG
 
 import comtypes
 from comtypes import COMMETHOD, GUID, COMObject, IUnknown
@@ -30,6 +38,35 @@ kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 kernel32.OpenProcess.restype = HANDLE
 kernel32.CloseHandle.argtypes = [HANDLE]
 kernel32.QueryFullProcessImageNameW.argtypes = [HANDLE, ULONG, LPWSTR, POINTER(ULONG)]
+kernel32.CreateToolhelp32Snapshot.restype = kernel32.OpenThread.restype = HANDLE
+advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+advapi32.OpenSCManagerW.restype = advapi32.OpenServiceW.restype = HANDLE
+advapi32.OpenSCManagerW.argtypes = [LPCWSTR, LPCWSTR, DWORD]
+advapi32.OpenServiceW.argtypes = [HANDLE, LPCWSTR, DWORD]
+advapi32.CloseServiceHandle.argtypes = [HANDLE]
+psapi = ctypes.WinDLL("psapi", use_last_error=True)
+psapi.EnumProcessModulesEx.argtypes = [HANDLE, POINTER(HMODULE), DWORD, POINTER(DWORD), DWORD]
+psapi.GetModuleBaseNameW.argtypes = [HANDLE, HMODULE, LPWSTR, DWORD]
+ntdll = ctypes.WinDLL("ntdll")
+ntdll.NtQueryInformationThread.argtypes = [HANDLE, c_int, c_void_p, ULONG, c_void_p]
+
+
+class SERVICE_STATUS(ctypes.Structure):
+    _fields_ = [(name, DWORD) for name in ("type", "state", "accepted", "exit", "service_exit", "checkpoint", "wait")]
+
+
+class THREADENTRY32(ctypes.Structure):
+    _fields_ = [("size", DWORD), ("usage", DWORD), ("tid", DWORD), ("pid", DWORD),
+                ("base_priority", LONG), ("delta_priority", LONG), ("flags", DWORD)]
+
+
+class MODULEINFO(ctypes.Structure):
+    _fields_ = [("base", c_void_p), ("size", DWORD), ("entry", c_void_p)]
+
+
+psapi.GetModuleInformation.argtypes = [HANDLE, HMODULE, POINTER(MODULEINFO), DWORD]
+kernel32.Thread32First.argtypes = kernel32.Thread32Next.argtypes = [HANDLE, POINTER(THREADENTRY32)]
+advapi32.QueryServiceStatus.argtypes = [HANDLE, POINTER(SERVICE_STATUS)]
 
 
 # Media Foundation sensor activity interfaces (mfidl.h, Windows SDK 10.0.26100)
@@ -113,6 +150,97 @@ def start():
     sensors.MFCreateSensorActivityMonitor(watcher.QueryInterface(IMFSensorActivitiesReportCallback), byref(monitor))
     monitor.Start()
     _monitor = watcher, monitor
+    threading.Thread(target=_watch_screen, daemon=True).start()
+
+
+SCREENS = frozenset()  # {("screen", "Screen capture", pid)}; pid 0: a capture whose program cannot be read
+_screen_error = None
+
+
+def _capture_services():
+    """The per-user Windows.Graphics.Capture services: CaptureService_<LUID>."""
+    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Services") as key:
+        names = [winreg.EnumKey(key, i) for i in range(winreg.QueryInfoKey(key)[0])]
+    return [name for name in names if name.lower().startswith("captureservice_")]
+
+
+def _capturing(services):
+    scm = advapi32.OpenSCManagerW(None, None, 0x0001)  # SC_MANAGER_CONNECT
+    try:
+        for name in services:
+            if h := advapi32.OpenServiceW(scm, name, 0x0004):  # SERVICE_QUERY_STATUS
+                status = SERVICE_STATUS()
+                ok = advapi32.QueryServiceStatus(h, byref(status))
+                advapi32.CloseServiceHandle(h)
+                if ok and status.state == 4:  # SERVICE_RUNNING
+                    return True
+        return False
+    finally:
+        advapi32.CloseServiceHandle(scm)
+
+
+def _gc_range(pid):
+    """Address range of GraphicsCapture.dll in the process, or None (not loaded, or not readable)."""
+    h = kernel32.OpenProcess(0x0410, False, pid)  # PROCESS_QUERY_INFORMATION | PROCESS_VM_READ
+    if not h:
+        return None
+    try:
+        mods, need = (HMODULE * 1024)(), DWORD()
+        if not psapi.EnumProcessModulesEx(h, mods, ctypes.sizeof(mods), byref(need), 3):  # LIST_MODULES_ALL
+            return None
+        name = create_unicode_buffer(260)
+        for m in mods[:min(need.value // ctypes.sizeof(HMODULE), 1024)]:
+            psapi.GetModuleBaseNameW(h, m, name, 260)
+            if name.value.lower() == "graphicscapture.dll":
+                info = MODULEINFO()
+                psapi.GetModuleInformation(h, m, byref(info), ctypes.sizeof(info))
+                return info.base, info.base + info.size
+        return None
+    finally:
+        kernel32.CloseHandle(h)
+
+
+def _capturers():
+    """Pids with a thread started inside GraphicsCapture.dll: the programs capturing now (~2 s for 400 processes).
+    The DLL alone is not enough: a browser keeps it loaded after the sharing ends."""
+    threads = {}
+    snap = kernel32.CreateToolhelp32Snapshot(0x4, 0)  # TH32CS_SNAPTHREAD
+    entry = THREADENTRY32(size=ctypes.sizeof(THREADENTRY32))
+    ok = kernel32.Thread32First(snap, byref(entry))
+    while ok:
+        threads.setdefault(entry.pid, []).append(entry.tid)
+        ok = kernel32.Thread32Next(snap, byref(entry))
+    kernel32.CloseHandle(snap)
+    found = set()
+    for pid, tids in threads.items():
+        if pid in (0, 4, os.getpid()) or not (dll := _gc_range(pid)):
+            continue
+        for tid in tids:
+            if th := kernel32.OpenThread(0x0040, False, tid):  # THREAD_QUERY_INFORMATION
+                start = c_void_p()
+                ntdll.NtQueryInformationThread(th, 9, byref(start), ctypes.sizeof(start), None)  # Win32StartAddress
+                kernel32.CloseHandle(th)
+                if start.value and dll[0] <= start.value < dll[1]:
+                    found.add(pid)
+                    break
+    return found
+
+
+def _watch_screen():
+    """Thread: the service, twice a second; while it runs, which programs capture (every 5 s: the scan is slow)."""
+    global SCREENS, _screen_error
+    services, scanned = _capture_services(), 0.0
+    while True:
+        try:
+            if not _capturing(services):
+                SCREENS, scanned = frozenset(), 0.0
+            elif time.monotonic() - scanned > 5:
+                SCREENS = frozenset(("screen", "Screen capture", pid) for pid in _capturers() or {0})
+                scanned = time.monotonic()
+            _screen_error = None
+        except Exception:
+            _screen_error = traceback.format_exc()
+        time.sleep(0.5)
 
 
 _mic_names = {}  # endpoint id -> friendly name
@@ -125,8 +253,10 @@ def _capture_endpoints():
 
 
 def sessions():
-    """{(kind, device name, pid)}: every capture stream and every camera stream running now."""
-    out = set(CAMS)
+    """{(kind, device name, pid)}: every capture stream, camera stream and screen capture running now."""
+    if _screen_error:
+        raise RuntimeError("screen capture watch: " + _screen_error)
+    out = set(CAMS) | SCREENS
     for dev in _capture_endpoints():
         dev_id = dev.GetId()
         if dev_id not in _mic_names:
@@ -141,6 +271,8 @@ def sessions():
 
 
 def program(pid):
+    if not pid:
+        return "unknown program (elevated, or another user's)"
     h = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
     if not h:
         return f"PID {pid}"

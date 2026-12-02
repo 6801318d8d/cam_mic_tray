@@ -1,13 +1,15 @@
 # cam_mic_tray
 
 A taskbar light that tells you, in a way you cannot miss, when a program is using your
-microphone or your webcam. It also keeps a log of every session, and asks you after a while
-whether you are still using them, turning them off if you do not answer.
+microphone or your webcam, or sharing your screen. It also keeps a log of every session, and
+asks you after a while whether you are still using them, turning them off if you do not answer.
 
 Windows 11 and Linux (KDE Plasma). One Python script, run with [uv](https://docs.astral.sh/uv/),
 no installer and no administrator rights.
 
 ![A monitor while a program records from the microphone: a red frame around the screen and the message "In use - Microphone: ffmpeg.exe" at the top](docs/screenshot.jpg)
+
+Not every way of capturing the screen can be seen: read [What it cannot see](#what-it-cannot-see).
 
 ## What it does
 
@@ -17,31 +19,54 @@ no installer and no administrator rights.
   | Icon | Meaning |
   | --- | --- |
   | grey dot | nothing in use |
-  | square blinking red/yellow with a microphone, a camera or both | microphone, webcam or both in use; hover it to see which programs |
-  | black `OFF` | microphone and webcam turned off by the light (see below) |
+  | square blinking red/yellow with a screen, a camera or a microphone | something in use: the first of screen sharing, webcam and microphone that is; hover it to see every device and program |
+  | black `OFF` | devices turned off by the light (see below) |
   | magenta `!` | the devices cannot be read; the error is in `errors.log` |
 
 - **Frame around every monitor** while a device is in use: a thick line around each screen,
-  red for the microphone, blue for the webcam, magenta for both, that slowly pulses.
+  red for the microphone, blue for the webcam, orange for screen sharing, magenta for several
+  at once, that slowly pulses.
 - **Message above every window**, at the top of each screen: "In use - Microphone:
   app.exe", in the same colour.
 - Clicks go through the frame and the message. In the settings you can hide either of them,
-  and change the frame's thickness and pulse and the three colours.
+  and change the frame's thickness and pulse and the four colours. Changes apply as you make
+  them.
 - **Log**: one row per session in `cam_mic_log.csv`, with start, stop, seconds, device type,
   device name and the program's path.
-- **Question after N minutes**: after N minutes of continuous use of the microphone or the
-  webcam, a window on top of the others asks "Are you still using them?" with a countdown.
-  It does not take the keyboard, so a key typed elsewhere cannot answer it.
+- **Question after N minutes**: after N minutes of continuous use of the microphone, the
+  webcam or screen sharing, a window on top of the others asks "Are you still using them?"
+  with a countdown. It does not take the keyboard, so a key typed elsewhere cannot answer it.
   - "Yes, I am using them" starts the N minutes again.
   - "No, turn everything off", closing the window, or no answer within X seconds turns
-    everything off: every microphone is muted (programs keep running and record silence) and
-    the program streaming from the webcam is closed, as is any program that turns it on
-    later, until you choose "Reconnect microphone and webcam" in the menu.
+    everything off: every microphone is muted (programs keep running and record silence), and
+    the programs using the webcam or sharing the screen are closed, as is any program that
+    turns them on later, until you choose "Reconnect microphone, webcam and screen" in the
+    menu.
   - Settings (left click on the icon, or menu "Settings..."): N minutes (default 10) or
     never, X seconds (default 30).
 
-Menu: "Settings...", "Reconnect microphone and webcam", "Open log", "Quit". Quitting, and the
-next start after a crash, also reconnect.
+Menu: "Settings...", "Reconnect microphone, webcam and screen", "Open log", "Quit". Quitting,
+and the next start after a crash, also reconnect.
+
+## What it cannot see
+
+Some programs capture the screen in ways that leave nothing a normal user can read: no
+service starts, no event is logged, no device is opened. **While they capture, the light stays
+grey.**
+
+- **Windows**: the light sees captures made through Windows.Graphics.Capture. It does not see
+  captures made through Desktop Duplication (DXGI) or by copying the screen with GDI, for
+  example `ffmpeg -f gdigrab` or ffmpeg's `ddagrab`. Remote-desktop and recording tools
+  (AnyDesk, TeamViewer, OBS's display capture, some Zoom modes) may use either way: **we have
+  not tested them**, nor Teams, Meet or Discord. Seeing these captures would need
+  administrator rights (an ETW trace), which the light does not ask for.
+- **Windows**: a capture by a program run as administrator, or by another user, is seen, but
+  its program cannot be named or closed: it shows as "unknown program".
+- **Linux**: the light sees screen sharing through KWin's PipeWire screencast (the portal that
+  browsers, OBS and video calls use on Plasma's Wayland session). In an X11 session any program
+  can read the screen without a trace, and is not seen.
+- Windows marks a capture with a yellow border only if the capturing program asks for it
+  (ffmpeg, for one, does not), so the border is no substitute.
 
 ## Why another one
 
@@ -64,9 +89,9 @@ next start after a crash, also reconnect.
   dependencies (PySide6; on Windows also pycaw and comtypes) the first time.
 - Windows 11.
 - Linux with PipeWire or PulseAudio and a tray that shows StatusNotifierItem icons (KDE
-  Plasma does). On Fedora: `sudo dnf install pulseaudio-utils xcb-util-cursor` (`pactl`, and
-  the library Qt's X11 backend needs). **The Linux part has not been tested on a Linux desktop
-  yet.**
+  Plasma does). On Fedora: `sudo dnf install pulseaudio-utils pipewire-utils xcb-util-cursor`
+  (`pactl`, `pw-dump` for screen sharing, and the library Qt's X11 backend needs).
+  **The Linux part has not been tested on a Linux desktop yet.**
 
 ## Run
 
@@ -98,7 +123,7 @@ In `%LOCALAPPDATA%\cam_mic_tray` on Windows, in `~/.local/state/cam_mic_tray` on
 
 | File | Content |
 | --- | --- |
-| `cam_mic_log.csv` | one row per session: `start`, `stop`, `seconds`, `type` (Microphone or Webcam), `device`, `program` |
+| `cam_mic_log.csv` | one row per session: `start`, `stop`, `seconds`, `type` (Microphone, Webcam or Screen), `device`, `program` |
 | `settings.json` | N minutes, X seconds, the frame's settings, and what "Reconnect" must undo |
 | `errors.log` | errors, with their traceback |
 
@@ -108,14 +133,18 @@ In `%LOCALAPPDATA%\cam_mic_tray` on Windows, in `~/.local/state/cam_mic_tray` on
 | --- | --- | --- |
 | microphone in use | WASAPI audio sessions in the Active state on every capture device | PipeWire/PulseAudio recording streams (`pactl -f json list source-outputs`), monitor sources and paused streams excluded |
 | webcam in use | Media Foundation's sensor activity monitor (`MFCreateSensorActivityMonitor`) | processes holding `/dev/video*` open (`/proc/<pid>/fd`) |
+| screen shared | the per-user service `CaptureService_<id>` runs while any Windows.Graphics.Capture capture does; the program is the one with a thread started in `GraphicsCapture.dll` | KWin's PipeWire nodes `kwin-screencast-*` and the clients linked to them (`pw-dump`) |
 | microphone off | mute every capture device | `pactl set-source-mute` on every microphone |
-| webcam off | end the process (TerminateProcess) | SIGTERM to the process |
+| webcam or screen sharing off | end the process (TerminateProcess) | SIGTERM to the process |
 
-The devices are read twice a second, in a thread of their own; the interface is Qt (PySide6).
+The devices are read twice a second, in a thread of their own (on Windows, the programs that
+capture the screen every 5 seconds while a capture runs); the interface is Qt (PySide6).
 
 ## Limits
 
-- Closing the webcam's program is abrupt on Windows: what is not saved in that program is lost.
+- Closing the program that uses the webcam or shares the screen is abrupt on Windows: what is
+  not saved in that program is lost. If it is a browser, the whole browser closes, not only
+  the tab.
 - The webcam's privacy switch cannot be used instead: set through the registry, it neither
   stopped a running stream nor blocked a new one in our tests.
 - A session shorter than half a second can be missed. Sessions still open when the computer
