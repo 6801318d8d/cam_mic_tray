@@ -257,6 +257,7 @@ class Frame:
             ink = "black" if QColor(colour).lightness() > 140 else "white"
             w.setStyleSheet(f"QFrame#note {{ background-color: {colour}; }}"
                             f" QLabel {{ color: {ink}; font-size: 16pt; font-weight: bold; }}")
+            w.hide()  # labels added to a visible widget show up later, and adjustSize() would miss them (off-centre)
             self.fill(w.layout(), note, ink, screen.devicePixelRatio())
             w.adjustSize()
             r = screen.availableGeometry()
@@ -523,7 +524,7 @@ class Question(QDialog):
             button.clicked.connect(lambda checked=False, said=said: answer(said))
         self.rejected.connect(lambda: answer(False))  # closed without "Yes"
         layout, row = QVBoxLayout(self), QHBoxLayout()
-        layout.addWidget(QLabel(f"The microphone, the webcam or screen sharing has been in use for {minutes} minutes.\n"
+        layout.addWidget(QLabel(f"The microphone, the webcam or screen sharing has been in use for {minutes} minute{'s' if minutes != 1 else ''}.\n"
                                 "Are you still using them?"))
         layout.addWidget(self.countdown)
         row.addWidget(yes)
@@ -586,8 +587,8 @@ class Light:
                 self.question.countdown.setText(f"If you do not answer Yes, everything turns off in {left:.0f} seconds.")
         elif minutes and live and now - self.since >= datetime.timedelta(minutes=minutes):
             self.ask(minutes, now)
-        if cut.keys() & {"webcam", "screen"}:
-            self.close_users()
+        if cut.keys() & {"webcam", "screen"} and (notes := self.close_users()):
+            self.tray.showMessage(TITLE, "\n".join(notes) + "\nMenu: Reconnect microphone, webcam and screen.")
         live = kinds - cut.keys()
         top = next((kind for kind in ("screen", "webcam", "microphone") if kind in live), None)  # one in the tray
         programs = {}
@@ -640,21 +641,23 @@ class Light:
         cut = self.settings["cut"]
         if "microphone" not in cut:
             cut["microphone"] = backend.mute_microphones()
-        cut["webcam"] = cut["screen"] = True  # step() closes every program that uses a webcam or captures the screen
+        cut["webcam"] = cut["screen"] = True  # step() also closes the programs that turn them on later
         save_settings(self.settings)
+        notes = self.close_users()  # before any message: an unanswered notification can block for 25 s on Linux
         self.tray.showMessage(TITLE, "Turned off: microphones muted, programs using the webcam or sharing the screen closed.\n"
-                                     "To turn them on again: menu, Reconnect microphone, webcam and screen.")
+                              + "".join(note + "\n" for note in notes)
+                              + "To turn them on again: menu, Reconnect microphone, webcam and screen.")
 
     def close_users(self):
-        """Close every program that uses a webcam or captures the screen while that device is cut."""
+        """Close every program that uses a webcam or captures the screen while that device is cut; one line each."""
+        notes = []
         for kind, device, pid in list(self.open):
             if kind in self.settings["cut"].keys() - {"microphone"} and pid != os.getpid() and pid not in self.closed:
                 self.closed.add(pid)
                 why = backend.close_program(pid) if pid else "its program is unknown: elevated, or another user's"
                 program = Path(self.open[kind, device, pid][1]).name
-                self.tray.showMessage(TITLE, f"{DEVICES[kind]} disconnected: {program} " +
-                                      (f"not closed ({why})." if why else "closed.") +
-                                      "\nMenu: Reconnect microphone, webcam and screen.")
+                notes.append(f"{DEVICES[kind]} disconnected: {program} " + (f"not closed ({why})." if why else "closed."))
+        return notes
 
     def reconnect(self):
         cut = self.settings["cut"]
@@ -709,6 +712,9 @@ def selftest():
                {"source": 1, "corked": False, "properties": {"application.process.id": "124"}},  # records the speakers
                {"source": 2, "corked": True, "properties": {"application.process.id": "125"}}]  # paused
     assert backend_linux.mic_streams(sources, outputs) == {("microphone", "USB Camera Mic", 123)}
+    direct = [{"source": 2, "client": "7", "corked": False, "properties": {}}]  # pw-record: the pid is on its client
+    assert backend_linux.mic_streams(sources, direct, [{"index": 7, "properties": {"application.process.id": "321"}}]) \
+        == {("microphone", "USB Camera Mic", 321)}
     node = lambda i, name, client=None: {"id": i, "type": "PipeWire:Interface:Node",
                                          "info": {"props": {"node.name": name, "client.id": client}}}
     link = lambda i, out, inp: {"id": i, "type": "PipeWire:Interface:Link", "info": {"output-node-id": out, "input-node-id": inp}}

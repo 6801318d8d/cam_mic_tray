@@ -135,13 +135,16 @@ def _microphones(sources):
             and s.get("properties", {}).get("device.class") != "monitor"]
 
 
-def mic_streams(sources, outputs):
-    """{("microphone", microphone name, pid)} from `pactl -f json list sources` and `list source-outputs`."""
+def mic_streams(sources, outputs, clients=()):
+    """{("microphone", microphone name, pid)} from `pactl -f json list sources`, `list source-outputs` and `list clients`
+    (programs that record through PipeWire directly, such as pw-record, give their pid only on their client)."""
     by_index = {s["index"]: s for s in _microphones(sources)}
+    client_pid = {c["index"]: c.get("properties", {}).get("application.process.id") for c in clients}
     out = set()
     for o in outputs:
         src = by_index.get(o.get("source"))
-        pid = int(o.get("properties", {}).get("application.process.id") or 0)
+        pid = int(o.get("properties", {}).get("application.process.id")
+                  or client_pid.get(int(o.get("client") or -1)) or 0)
         if src and pid and not o.get("corked"):
             out.add(("microphone", src.get("description") or src["name"], pid))
     return out
@@ -204,7 +207,8 @@ def _screens():
 
 def sessions():
     sources = json.loads(_pactl("-f", "json", "list", "sources"))
-    return (mic_streams(sources, json.loads(_pactl("-f", "json", "list", "source-outputs"))) | cam_streams()
+    return (mic_streams(sources, json.loads(_pactl("-f", "json", "list", "source-outputs")),
+                        json.loads(_pactl("-f", "json", "list", "clients"))) | cam_streams()
             | _screens() | _x11_screens())
 
 

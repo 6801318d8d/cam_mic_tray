@@ -106,7 +106,10 @@ grey.**
   Plasma does). On Fedora: `sudo dnf install pulseaudio-utils pipewire-utils xcb-util-cursor`
   (`pactl`, `pw-dump` for screen sharing, `pw-play` for the alarm, and the library Qt's X11
   backend needs).
-  **The Linux part has not been tested on a Linux desktop yet.**
+  **The Linux part has been tested only in a Plasma 6.8 session on Fedora 45 without a
+  screen** (in WSL2): the microphone, the frame, the message, the tray icon, the question, the
+  turn-off, "Reconnect" and the alarm work. Screen sharing was tested only with a simulated
+  KWin stream, X11 captures on a virtual X server, and the webcam not at all.
 
 ## Run
 
