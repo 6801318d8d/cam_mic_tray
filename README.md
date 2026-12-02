@@ -140,7 +140,7 @@ In `%LOCALAPPDATA%\cam_mic_tray` on Windows, in `~/.local/state/cam_mic_tray` on
 | --- | --- | --- |
 | microphone in use | WASAPI audio sessions in the Active state on every capture device | PipeWire/PulseAudio recording streams (`pactl -f json list source-outputs`), monitor sources and paused streams excluded |
 | webcam in use | Media Foundation's sensor activity monitor (`MFCreateSensorActivityMonitor`) | processes holding `/dev/video*` open (`/proc/<pid>/fd`) |
-| screen shared | Windows.Graphics.Capture: the per-user service `CaptureService_<id>` runs while any capture does, and the program is the one with a thread started in `GraphicsCapture.dll`. Desktop Duplication: the graphics kernel's list of the processes duplicating each monitor (`D3DKMTEscape` with `D3DKMT_ESCAPE_OUTPUTDUPL_SNAPSHOT`, an idea taken from [ScreenLight](https://github.com/Zephkek/ScreenLight)) | KWin's PipeWire nodes `kwin-screencast-*` and the clients linked to them (`pw-dump`) |
+| screen shared | <ul><li>**Windows.Graphics.Capture**: the per-user service `CaptureService_<id>` runs while any capture does, and the program is the one with a thread started in `GraphicsCapture.dll`</li><li>**Desktop Duplication**: the graphics kernel's list of the processes duplicating each monitor (`D3DKMTEscape` with `D3DKMT_ESCAPE_OUTPUTDUPL_SNAPSHOT`, an idea taken from [ScreenLight](https://github.com/Zephkek/ScreenLight))</li></ul> | KWin's PipeWire nodes `kwin-screencast-*` and the clients linked to them (`pw-dump`) |
 | microphone off | mute every capture device | `pactl set-source-mute` on every microphone |
 | webcam or screen sharing off | end the process (TerminateProcess) | SIGTERM to the process |
 
