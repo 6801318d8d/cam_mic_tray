@@ -14,7 +14,8 @@ The light, in the notification area:
   - square blinking red/yellow with a screen, a camera or a microphone: something in use, the first of
     these in that order (hover it for all the programs); a pulsing frame around every monitor (red
     microphone, blue webcam, orange screen sharing, magenta several)
-    and a message at the top of each, above every window ("In use - Microphone: app.exe"); in the
+    and a message at the top of each, above every window ("In use", then each program after the icons
+    of the devices it uses); in the
     settings: frame shown or not, its thickness and pulse, the message shown or not, the colours,
     and an alarm (off by default) that sounds every N minutes while something is in use;
   - black OFF: devices cut off; menu "Reconnect microphone, webcam and screen" restores them;
@@ -234,6 +235,7 @@ class Frame:
         self.pulse = QTimer(interval=40, timeout=self.fade)
 
     def show(self, colour, t=16, pulse=False, sides=True, note=None):
+        """note: ((program, (kind, ...)), ...), shown as "In use" and each program after its devices' icons."""
         if (colour, t, pulse, sides, note) == self.key:
             return
         self.key, rects = (colour, t, pulse, sides, note), []
@@ -242,16 +244,17 @@ class Frame:
             rects += [(r.left(), r.top(), r.width(), t), (r.left(), r.bottom() - t + 1, r.width(), t),
                       (r.left(), r.top(), t, r.height()), (r.right() - t + 1, r.top(), t, r.height())]
         while len(self.notes) < (len(screens) if note else 0):
-            w = QLabel(None, self.FLAGS)
+            w = QFrame(None, self.FLAGS, objectName="note")
             w.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+            QHBoxLayout(w).setContentsMargins(16, 6, 16, 6)
             self.notes.append(w)
         for w in self.notes[len(screens) if note else 0:]:
             w.hide()
         for w, screen in zip(self.notes, screens if note else []):
-            light = QColor(colour).lightness() > 140
-            w.setStyleSheet(f"background-color: {colour}; color: {'black' if light else 'white'};"
-                            " font-size: 16pt; font-weight: bold; padding: 6px 16px;")
-            w.setText(note)
+            ink = "black" if QColor(colour).lightness() > 140 else "white"
+            w.setStyleSheet(f"QFrame#note {{ background-color: {colour}; }}"
+                            f" QLabel {{ color: {ink}; font-size: 16pt; font-weight: bold; }}")
+            self.fill(w.layout(), note, ink, screen.devicePixelRatio())
             w.adjustSize()
             r = screen.availableGeometry()
             w.move(r.center().x() - w.width() // 2, r.top() + (t if sides else 0) + 8)
@@ -276,6 +279,24 @@ class Frame:
             self.pulse.start()
         else:
             self.pulse.stop()
+
+    @staticmethod
+    def fill(row, note, ink, dpr):
+        """The message's words and icons, drawn for the screen's pixel ratio so they stay sharp."""
+        while row.count():
+            if (item := row.takeAt(0)).widget():
+                item.widget().setParent(None)
+        row.addWidget(QLabel("In use"))
+        side = round(26 * dpr)
+        for program, kinds in note:
+            row.addSpacing(20)
+            for kind in kinds:
+                pm = symbol(LABELS[kind], "transparent", ink).scaled(side, side, Qt.AspectRatioMode.KeepAspectRatio,
+                                                                      Qt.TransformationMode.SmoothTransformation)
+                pm.setDevicePixelRatio(dpr)
+                row.addWidget(QLabel(pixmap=pm, accessibleName=DEVICES[kind]))
+            row.addSpacing(2)
+            row.addWidget(QLabel(program))
 
     def fade(self):
         level = 0.65 + 0.35 * math.cos(time.monotonic() * math.pi)  # from 30% to 100% and back every 2 s
@@ -566,8 +587,12 @@ class Light:
             self.close_users()
         live = kinds - cut.keys()
         top = next((kind for kind in ("screen", "webcam", "microphone") if kind in live), None)  # one in the tray
-        tip = using = "; ".join(sorted({f"{DEVICES[kind]}: {Path(program).name}"
-                                        for (kind, _, _), (_, program) in self.open.items() if kind in live}))
+        programs = {}
+        for (kind, _, _), (_, program) in self.open.items():
+            if kind in live:
+                programs.setdefault(Path(program).name, set()).add(kind)
+        using = tuple((name, tuple(k for k in DEVICES if k in kinds_)) for name, kinds_ in sorted(programs.items()))
+        tip = "; ".join(f"{name}: {', '.join(DEVICES[k] for k in kinds_)}" for name, kinds_ in using)
         if cut:
             tip = f"Disconnected: {', '.join(DEVICES[k] for k in cut)} (menu: Reconnect)" + ("; " + tip if tip else "")
         if top:
@@ -581,7 +606,7 @@ class Light:
         colours = {**COLOURS, **s["frame_colours"]}
         colour = (colours[LABELS[top]] if len(live) == 1 else colours["M+C"]) if top else None
         self.frame.show(colour if s["frame"] or s["note"] else None, s["frame_px"],
-                        s["frame_pulse"], s["frame"], f"In use - {using}" if top and s["note"] else None)
+                        s["frame_pulse"], s["frame"], using if top and s["note"] else None)
         ring, self.next_alarm = alarm_due(self.next_alarm, bool(top) and s["alarm"], now, s["alarm_minutes"])
         if ring:
             backend.play(alarm_sound())

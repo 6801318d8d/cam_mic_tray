@@ -26,8 +26,9 @@ Not every way of capturing the screen can be seen: read [What it cannot see](#wh
 - **Frame around every monitor** while a device is in use: a thick line around each screen,
   red for the microphone, blue for the webcam, orange for screen sharing, magenta for several
   at once, that slowly pulses.
-- **Message above every window**, at the top of each screen: "In use - Microphone:
-  app.exe", in the same colour.
+- **Message above every window**, at the top of each screen, in the same colour: "In use",
+  then each program after the icons of the devices it uses. The tray icon's tooltip lists them
+  the same way: "ms-teams.exe: Microphone, Webcam, Screen".
 - Clicks go through the frame and the message. In the settings you can hide either of them,
   and change the frame's thickness and pulse and the four colours. Changes apply as you make
   them.
