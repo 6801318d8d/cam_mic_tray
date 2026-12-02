@@ -77,8 +77,12 @@ grey.**
   screen (tested with `xwd`, ImageMagick's `import` and `ffmpeg`, not yet with a browser). It
   does not see programs that read the screen another way, such as OBS's window capture
   (Composite and OpenGL) or a browser sharing a single window, nor anything on an X server
-  without the RECORD extension. A program stays listed for 2 seconds after its last read, so a
-  single screenshot shows too.
+  without the RECORD extension.
+- **Screen reads (GDI on Windows, X11 on Linux)**: a program counts as sharing the screen only
+  once it has kept reading it for 3 seconds (setting "Screen reads count after"), because
+  ordinary programs read it once now and then: Thunderbird and Firefox whenever they open a
+  page, Teams when it turns on the webcam. So a single screenshot taken this way is not seen;
+  set the setting to "First read" to see every read.
 - Windows marks a capture with a yellow border only if the capturing program asks for it
   (ffmpeg, for one, does not), so the border is no substitute.
 
@@ -158,8 +162,7 @@ In `%LOCALAPPDATA%\cam_mic_tray` on Windows, in `~/.local/state/cam_mic_tray` on
 
 The devices are read twice a second, in a thread of their own (on Windows, the programs that
 capture the screen every 5 seconds while a capture runs; GDI reads as Windows reports them,
-1-2 seconds late, and a program counts as reading for 5 seconds after its latest read); the
-interface is Qt (PySide6).
+1-2 seconds late); the interface is Qt (PySide6).
 
 ## Limits
 

@@ -376,7 +376,7 @@ def _duplicators():
 
 
 WIN32K = GUID("{8c416c79-d49b-4f01-a467-e56d3aa8234c}")  # Microsoft-Windows-Win32k
-GDI_SESSION, GDI_SECONDS = "cam_mic_tray", 5  # a program counts as reading the screen this long after its latest read
+GDI_SESSION, GDI_SECONDS = "cam_mic_tray", 2  # a program is listed this long after its latest read (ETW: ~1 s late)
 # (gdigrab at 10 fps logs ~3 reads a second; ETW delivers them 1-2 s late)
 GDI_READS = {}  # pid -> time.monotonic() of its latest GDI read of the screen
 GDI_CODE = None  # the Type field a GDI read of the screen logs, learned from our own read

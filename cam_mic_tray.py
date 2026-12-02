@@ -18,7 +18,8 @@ The light, in the notification area:
     and a message at the top of each, above every window ("In use", then each program after the icons
     of the devices it uses); in the
     settings: frame shown or not, its thickness and pulse, the message shown or not, the colours,
-    and an alarm (off by default) that sounds every N minutes while something is in use;
+    an alarm (off by default) that sounds every N minutes while something is in use, and how long a
+    program must keep copying the screen piece by piece (GDI, X11) to count as sharing it (default 3 s);
   - black OFF: devices cut off; menu "Reconnect microphone, webcam and screen" restores them;
   - magenta "!": the devices cannot be read (see the error log), so a broken light never
     looks like "all off".
@@ -81,6 +82,7 @@ LOG, SETTINGS, ERRORS, ALARM = (DIR / "cam_mic_log.csv", DIR / "settings.json", 
 DEFAULTS = {"ask_after_minutes": 10, "answer_seconds": 30,  # minutes: None = never ask, never cut
             "frame": True, "frame_px": 16, "frame_pulse": True, "frame_colours": COLOURS, "note": True,
             "alarm": False, "alarm_minutes": 5,
+            "screen_read_seconds": 3,  # GDI or X11 screen reads count as sharing once they last this long
             "cut": {}}  # what "Reconnect" must undo
 SNAPSHOT = {"sessions": frozenset(), "error": None}  # written by poll(), read by the Qt timer
 
@@ -106,6 +108,20 @@ def update(open_, current, now, name):
     for key in current - open_.keys():
         open_[key] = (now, name(key[2]))  # the program's path, read while it still runs
     return [(*open_.pop(key), now, key[0], key[1]) for key in open_.keys() - current]
+
+
+READS = {"GDI", "X11"}  # screen reads, reported one by one
+
+
+def steady(first, current, now, seconds):
+    """current without the screen reads (GDI, X11) seen for less than `seconds` in a row: a single read, such as the
+    one Thunderbird or Firefox makes when it opens a page, is not screen sharing. first: key -> when first seen."""
+    for key in first.keys() - current:
+        del first[key]
+    for key in current:
+        if key[1] in READS:
+            first.setdefault(key, now)
+    return {key for key in current if key[1] not in READS or now - first[key] >= seconds}
 
 
 def log(rows):
@@ -398,7 +414,9 @@ class SettingsDialog(QDialog):
         self.alarm = Switch(checked=settings["alarm"])
         self.alarm.toggled.connect(lambda on: on and backend.play(alarm_sound()))  # let it be heard once
         self.alarm_minutes = QSpinBox(minimum=1, maximum=240, value=settings["alarm_minutes"], suffix=" minutes")
-        for spin in (self.px, self.minutes, self.seconds, self.alarm_minutes):
+        self.read_seconds = QSpinBox(minimum=0, maximum=60, value=settings["screen_read_seconds"], suffix=" seconds",
+                                     specialValueText="First read")
+        for spin in (self.px, self.minutes, self.seconds, self.alarm_minutes, self.read_seconds):
             spin.setMinimumWidth(130)
         self.colours, swatches = {**COLOURS, **settings["frame_colours"]}, QWidget()
         row = QHBoxLayout(swatches)
@@ -437,6 +455,13 @@ class SettingsDialog(QDialog):
                               "the programs that use the webcam or share the screen, and any program that turns them on "
                               "again, until you choose \"Reconnect microphone, webcam and screen\" in the menu.",
                               -1, secondary=True))
+        layout.addSpacing(12)
+        layout.addWidget(text("Detection", 2, bold=True))
+        card = self.card(layout)
+        self.row(card, "Screen reads count after",
+                 "Programs that copy the screen piece by piece (GDI on Windows, X11 on Linux) count as sharing it "
+                 "once they keep reading this long. Thunderbird and Firefox read it once whenever they open a page.",
+                 self.read_seconds)
         scroll = QScrollArea(widgetResizable=True, frameShape=QFrame.Shape.NoFrame,
                              horizontalScrollBarPolicy=Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroll.setWidget(content)
@@ -457,7 +482,7 @@ class SettingsDialog(QDialog):
                 w.setEnabled(switch.isChecked())
         for signal in (self.frame.toggled, self.pulse.toggled, self.note.toggled, self.ask.toggled, self.alarm.toggled,
                        self.px.valueChanged, self.minutes.valueChanged, self.seconds.valueChanged,
-                       self.alarm_minutes.valueChanged):
+                       self.alarm_minutes.valueChanged, self.read_seconds.valueChanged):
             signal.connect(lambda *_: self.changed(self.values()))
         self.setMinimumWidth(640)
         # the wrapped texts' height at the real width (adjustSize() would take a narrower one), within the screen
@@ -503,7 +528,8 @@ class SettingsDialog(QDialog):
         return {"ask_after_minutes": self.minutes.value() if self.ask.isChecked() else None,
                 "answer_seconds": self.seconds.value(), "frame": self.frame.isChecked(), "frame_px": self.px.value(),
                 "frame_pulse": self.pulse.isChecked(), "frame_colours": self.colours, "note": self.note.isChecked(),
-                "alarm": self.alarm.isChecked(), "alarm_minutes": self.alarm_minutes.value()}
+                "alarm": self.alarm.isChecked(), "alarm_minutes": self.alarm_minutes.value(),
+                "screen_read_seconds": self.read_seconds.value()}
 
 
 class Question(QDialog):
@@ -541,6 +567,7 @@ class Light:
         self.question, self.deadline = None, None
         self.closed = set()  # pids closed while the webcam is cut, warned once each
         self.next_alarm = None
+        self.reads = {}      # screen reads (GDI, X11) -> since when, monotonic
         self.tick, self.shown, self.last_error, self.dialog = 0, None, None, None
         self.tray = QSystemTrayIcon(self.icons["idle"])
         self.tray.setToolTip(TITLE)  # the first tooltip also finds our entry in NotifyIconSettings (Windows)
@@ -573,7 +600,8 @@ class Light:
             self.shown = None
             return
         now = datetime.datetime.now().replace(microsecond=0)
-        if rows := update(self.open, SNAPSHOT["sessions"], now, backend.program):
+        current = steady(self.reads, SNAPSHOT["sessions"], time.monotonic(), self.settings["screen_read_seconds"])
+        if rows := update(self.open, current, now, backend.program):
             log(rows)
         kinds, cut, minutes = {kind for kind, _, _ in self.open}, self.settings["cut"], self.settings["ask_after_minutes"]
         live = kinds - cut.keys()
@@ -745,6 +773,12 @@ def selftest():
         assert backend.gdi_read(0x80000007, 0x80000007) and not backend.gdi_read(0x80000007, None)
         assert not backend.gdi_read(0x7, 0x80000007)
         assert backend.gdi_readers({1: 100.0, 2: 90.0}, 100.0 + backend.GDI_SECONDS - 0.5) == {1}
+    first, mic, read = {}, ("microphone", "Mic", 1), ("screen", "GDI", 2)
+    assert steady(first, {mic, read}, 10.0, 3) == {mic}  # a screen read counts only once it keeps going...
+    assert steady(first, {mic, read}, 12.9, 3) == {mic}
+    assert steady(first, {mic, read}, 13.0, 3) == {mic, read}  # ...for 3 seconds in a row
+    assert steady(first, {mic}, 14.0, 3) == {mic} and not first  # it stopped: the count starts again
+    assert steady(first, {read}, 15.0, 0) == {read}  # 0: from the first read
     app = QApplication.instance() or QApplication([])
     five = datetime.timedelta(minutes=5)
     assert alarm_due(None, True, t0, 5) == (False, t0 + five)  # the first one after N minutes
@@ -754,7 +788,7 @@ def selftest():
     with wave.open(str(alarm_sound())) as f:
         assert f.getnframes() == round(1.2 * f.getframerate())
     custom = {**DEFAULTS, "ask_after_minutes": None, "frame": False, "frame_px": 12, "frame_pulse": False,
-              "alarm": True, "alarm_minutes": 3,
+              "alarm": True, "alarm_minutes": 3, "screen_read_seconds": 0,
               "frame_colours": {**COLOURS, "CAM": "#00ff00"}, "note": False}
     for settings in (DEFAULTS, custom):  # the settings window gives back what it was given
         assert {**settings, **SettingsDialog(settings).values()} == settings
