@@ -7,6 +7,8 @@ whether you are still using them, turning them off if you do not answer.
 Windows 11 and Linux (KDE Plasma). One Python script, run with [uv](https://docs.astral.sh/uv/),
 no installer and no administrator rights.
 
+![A monitor while a program records from the microphone: a red frame around the screen and the message "In use - Microphone: ffmpeg.exe" at the top](docs/screenshot.jpg)
+
 ## What it does
 
 - **Light in the notification area**, always visible on the taskbar (not hidden behind the
@@ -15,7 +17,7 @@ no installer and no administrator rights.
   | Icon | Meaning |
   | --- | --- |
   | grey dot | nothing in use |
-  | square blinking red/yellow, `MIC`, `CAM` or `M+C` | microphone, webcam or both in use; hover it to see which programs |
+  | square blinking red/yellow with a microphone, a camera or both | microphone, webcam or both in use; hover it to see which programs |
   | black `OFF` | microphone and webcam turned off by the light (see below) |
   | magenta `!` | the devices cannot be read; the error is in `errors.log` |
 

@@ -11,7 +11,7 @@ cut-off after N minutes of continuous use. Windows 11 and Linux (KDE Plasma, Fed
 
 The light, in the notification area:
   - grey dot: nothing in use;
-  - square blinking red/yellow with MIC, CAM or M+C: something in use (hover it for the
+  - square blinking red/yellow with a microphone, a camera or both: something in use (hover it for the
     programs); a pulsing frame around every monitor (red microphone, blue webcam, magenta both)
     and a message at the top of each, above every window ("In use - Microphone: app.exe"); in the
     settings: frame shown or not, its thickness and pulse, the message shown or not, the colours;
@@ -52,8 +52,8 @@ if sys.platform.startswith("linux"):
     # XWayland: the frame needs absolute positions and stay-on-top, which Wayland gives no window
     os.environ.setdefault("QT_QPA_PLATFORM", "xcb")
 
-from PySide6.QtCore import QLockFile, Qt, QTimer
-from PySide6.QtGui import QColor, QFont, QGuiApplication, QIcon, QPainter, QPalette, QPixmap
+from PySide6.QtCore import QLockFile, QPoint, Qt, QTimer
+from PySide6.QtGui import QColor, QFont, QGuiApplication, QIcon, QPainter, QPalette, QPen, QPixmap, QPolygon
 from PySide6.QtWidgets import (QApplication, QCheckBox, QColorDialog, QDialog, QDialogButtonBox, QHBoxLayout, QLabel,
                                QMenu, QPushButton, QSpinBox, QSystemTrayIcon, QVBoxLayout, QWidget)
 
@@ -141,6 +141,32 @@ def icons():
         p.end()
         return QIcon(pm)
 
+    def symbol(label, bg, fg):
+        """A microphone, a camera, or both side by side, as large as the square: the tray shows it at ~20 px."""
+        pm = QPixmap(64, 64)
+        pm.fill(QColor(bg))
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(QPen(QColor(fg), 6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        p.setBrush(QColor(fg))
+        for kind, x, y, scale in {"MIC": [("mic", 0, 0, 1)], "CAM": [("cam", 0, 0, 1)],
+                                  "M+C": [("mic", -2, 14, 0.55), ("cam", 29, 14, 0.55)]}[label]:
+            p.save()
+            p.translate(x, y)
+            p.scale(scale, scale)
+            if kind == "mic":
+                p.drawRoundedRect(22, 4, 20, 32, 10, 10)  # capsule
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                p.drawArc(12, 12, 40, 36, 180 * 16, 180 * 16)  # the U around it
+                p.drawLine(32, 48, 32, 58)
+                p.drawLine(20, 58, 44, 58)
+            else:
+                p.drawRoundedRect(4, 18, 38, 28, 6, 6)  # body
+                p.drawPolygon(QPolygon([QPoint(44, 32), QPoint(60, 20), QPoint(60, 44)]))  # lens
+            p.restore()
+        p.end()
+        return QIcon(pm)
+
     idle = QPixmap(64, 64)
     idle.fill(Qt.GlobalColor.transparent)
     p = QPainter(idle)
@@ -150,7 +176,7 @@ def icons():
     p.drawEllipse(18, 18, 28, 28)
     p.end()
     return {"idle": QIcon(idle), "error": square("!", "#ff00ff", "white"), "off": square("OFF", "black", "white"),
-            **{(label, phase): square(label, *colours)
+            **{(label, phase): symbol(label, *colours)
                for label in COLOURS for phase, colours in enumerate([("#e00000", "white"), ("#ffd800", "black")])}}
 
 
