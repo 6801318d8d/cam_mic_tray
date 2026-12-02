@@ -11,17 +11,21 @@ October 2026 cumulative updates of Windows 11 (also thewh1teagle/vibe issue #170
 not used. Its privacy toggle ("Value" = "Deny") is not used either: set in the registry, it
 neither stopped a running stream nor blocked a new one.
 
-Screen sharing, two ways:
+Screen sharing, three ways:
   - Windows.Graphics.Capture (the Snipping Tool, OBS, some browsers' window sharing) runs the
     per-user service CaptureService_<LUID> while any program captures the screen or a window;
     the programs capturing are those with a thread started inside GraphicsCapture.dll;
   - DXGI Desktop Duplication (WebRTC's whole-screen sharing in browsers and Teams, ffmpeg
     ddagrab): the graphics kernel lists the processes duplicating each output in its
-    output-duplication snapshot (D3DKMTEscape, D3DKMT_ESCAPE_OUTPUTDUPL_SNAPSHOT, d3dkmthk.h).
-Captures that copy the screen with GDI (BitBlt) leave no trace a normal user can read, and are
-not seen.
+    output-duplication snapshot (D3DKMTEscape, D3DKMT_ESCAPE_OUTPUTDUPL_SNAPSHOT, d3dkmthk.h);
+  - GDI (BitBlt from the screen, ffmpeg gdigrab, .NET CopyFromScreen): each read logs a Win32k
+    ETW event (provider Microsoft-Windows-Win32k, event 1) whose Type field is the one our own
+    1-pixel read logs at start. Reading those events takes an ETW session, which Windows allows
+    to administrators and to members of the Performance Log Users group; for anyone else GDI
+    reads are not seen (WARNING says so).
 """
 
+import atexit
 import ctypes
 import os
 import signal
@@ -30,8 +34,8 @@ import time
 import traceback
 import winreg
 import winsound
-from ctypes import HRESULT, POINTER, byref, c_int, c_void_p, create_unicode_buffer
-from ctypes.wintypes import BOOL, DWORD, FILETIME, HANDLE, HMODULE, LONG, LPCWSTR, LPWSTR, UINT, ULONG, WCHAR
+from ctypes import HRESULT, POINTER, byref, c_int, c_uint64, c_ubyte, c_void_p, create_unicode_buffer
+from ctypes.wintypes import BOOL, DWORD, FILETIME, HANDLE, HMODULE, LONG, LPCWSTR, LPWSTR, UINT, ULONG, USHORT, WCHAR
 
 import comtypes
 from comtypes import COMMETHOD, GUID, COMObject, IUnknown
@@ -107,6 +111,56 @@ gdi32.D3DKMTOpenAdapterFromGdiDisplayName.argtypes = [POINTER(OPENADAPTER)]
 gdi32.D3DKMTEscape.argtypes = [POINTER(ESCAPE)]
 gdi32.D3DKMTCloseAdapter.argtypes = [POINTER(UINT)]
 gdi32.D3DKMTOpenAdapterFromGdiDisplayName.restype = gdi32.D3DKMTEscape.restype = gdi32.D3DKMTCloseAdapter.restype = LONG
+user32.GetDC.restype = HANDLE
+user32.GetDC.argtypes = [HANDLE]
+user32.ReleaseDC.argtypes = [HANDLE, HANDLE]
+gdi32.GetPixel.argtypes = [HANDLE, c_int, c_int]
+
+
+class TRACE_PROPERTIES(ctypes.Structure):  # EVENT_TRACE_PROPERTIES, then the session's name
+    _fields_ = [("size", ULONG), ("_wnode", c_ubyte * 36), ("clock", ULONG), ("wnode_flags", ULONG),
+                ("buffer_kb", ULONG), ("min_buffers", ULONG), ("max_buffers", ULONG), ("max_file_mb", ULONG),
+                ("mode", ULONG), ("flush_seconds", ULONG), ("enable_flags", ULONG), ("age_limit", LONG),
+                ("_stats", c_ubyte * 32), ("file_offset", ULONG), ("name_offset", ULONG), ("name", WCHAR * 32)]
+
+
+class TRACE_PARAMETERS(ctypes.Structure):  # ENABLE_TRACE_PARAMETERS
+    _fields_ = [("version", ULONG), ("property", ULONG), ("control", ULONG), ("source", c_ubyte * 16),
+                ("filter", c_void_p), ("filters", ULONG)]
+
+
+class FILTER(ctypes.Structure):  # EVENT_FILTER_DESCRIPTOR
+    _fields_ = [("data", c_void_p), ("size", ULONG), ("type", ULONG)]
+
+
+class EVENT_IDS(ctypes.Structure):  # EVENT_FILTER_EVENT_ID, with one id
+    _fields_ = [("keep", c_ubyte), ("reserved", c_ubyte), ("count", USHORT), ("id", USHORT)]
+
+
+class TRACE_LOGFILE(ctypes.Structure):  # EVENT_TRACE_LOGFILEW (64-bit), only the fields we set
+    _fields_ = [("file", LPWSTR), ("name", LPWSTR), ("_a", c_ubyte * 12), ("mode", ULONG),
+                ("_b", c_ubyte * 392), ("callback", c_void_p), ("_c", c_ubyte * 16)]
+
+
+class PROPERTY(ctypes.Structure):  # PROPERTY_DATA_DESCRIPTOR
+    _fields_ = [("name", LPCWSTR), ("index", ULONG), ("reserved", ULONG)]
+
+
+assert [ctypes.sizeof(s) for s in (TRACE_PROPERTIES, TRACE_PARAMETERS, FILTER, EVENT_IDS, TRACE_LOGFILE, PROPERTY)] == \
+    [120 + 64, 48, 16, 6, 448, 16]
+advapi32.StartTraceW.argtypes = [POINTER(c_uint64), LPCWSTR, POINTER(TRACE_PROPERTIES)]
+advapi32.ControlTraceW.argtypes = [c_uint64, LPCWSTR, POINTER(TRACE_PROPERTIES), ULONG]
+advapi32.EnableTraceEx2.argtypes = [c_uint64, POINTER(GUID), ULONG, c_ubyte, c_uint64, c_uint64, ULONG,
+                                    POINTER(TRACE_PARAMETERS)]
+advapi32.OpenTraceW.argtypes = [POINTER(TRACE_LOGFILE)]
+advapi32.OpenTraceW.restype = c_uint64
+advapi32.ProcessTrace.argtypes = [POINTER(c_uint64), ULONG, c_void_p, c_void_p]
+advapi32.CloseTrace.argtypes = [c_uint64]
+for _f in (advapi32.StartTraceW, advapi32.ControlTraceW, advapi32.EnableTraceEx2, advapi32.ProcessTrace):
+    _f.restype = ULONG
+tdh = ctypes.WinDLL("tdh")
+tdh.TdhGetProperty.argtypes = [c_void_p, ULONG, c_void_p, ULONG, POINTER(PROPERTY), ULONG, c_void_p]
+tdh.TdhGetProperty.restype = ULONG
 
 
 # Media Foundation sensor activity interfaces (mfidl.h, Windows SDK 10.0.26100)
@@ -180,8 +234,8 @@ _monitor = None  # (watcher, monitor): kept alive while it must report
 
 
 def start():
-    """Call once in the thread that will call sessions(): COM, and the camera monitor."""
-    global _monitor
+    """Call once in the thread that will call sessions(): COM, the camera monitor, the screen watches."""
+    global _monitor, WARNING
     comtypes.CoInitializeEx(comtypes.COINIT_MULTITHREADED)  # Media Foundation calls back on its own threads
     mfplat, sensors = ctypes.WinDLL("mfplat"), ctypes.WinDLL("mfsensorgroup")
     mfplat.MFStartup.restype = sensors.MFCreateSensorActivityMonitor.restype = HRESULT  # raises on failure
@@ -191,6 +245,13 @@ def start():
     monitor.Start()
     _monitor = watcher, monitor
     threading.Thread(target=_watch_screen, daemon=True).start()
+    if err := _gdi_start():
+        WARNING = (f"GDI screen captures (BitBlt, ffmpeg gdigrab) are not seen: Windows refused the ETW session (error {err})"
+                   + ("; join the Performance Log Users group, then sign out and in." if err == 5 else "."))
+    else:
+        atexit.register(_gdi_stop)  # a session left running would keep Win32k logging for nobody
+        threading.Thread(target=_watch_gdi, daemon=True).start()
+        threading.Thread(target=_calibrate, daemon=True).start()
 
 
 SCREENS = frozenset()  # {("screen", "Windows.Graphics.Capture", pid)}; pid 0: a capture whose program cannot be read
@@ -314,6 +375,89 @@ def _duplicators():
     return found
 
 
+WIN32K = GUID("{8c416c79-d49b-4f01-a467-e56d3aa8234c}")  # Microsoft-Windows-Win32k
+GDI_SESSION, GDI_SECONDS = "cam_mic_tray", 5  # a program counts as reading the screen this long after its latest read
+# (gdigrab at 10 fps logs ~3 reads a second; ETW delivers them 1-2 s late)
+GDI_READS = {}  # pid -> time.monotonic() of its latest GDI read of the screen
+GDI_CODE = None  # the Type field a GDI read of the screen logs, learned from our own read
+WARNING = None  # why GDI reads are not seen, when they are not; the light logs it once
+_TYPE = PROPERTY("Type", 0xFFFFFFFF, 0)
+
+
+def gdi_read(type_, code):
+    """Does a Win32k event 1 with this Type log a GDI read of the screen? code: what our own read logged."""
+    return code is not None and type_ == code
+
+
+def gdi_readers(reads, now):
+    """The pids that read the screen in the last GDI_SECONDS."""
+    return {pid for pid, at in list(reads.items()) if now - at < GDI_SECONDS}
+
+
+@ctypes.WINFUNCTYPE(None, c_void_p)
+def _on_event(record):
+    """ETW calls this for each Win32k event: keep it cheap."""
+    global GDI_CODE
+    if USHORT.from_address(record + 40).value != 1:  # EVENT_RECORD.EventHeader.EventDescriptor.Id
+        return
+    value = c_uint64()
+    if tdh.TdhGetProperty(record, 0, None, 1, byref(_TYPE), 8, byref(value)):
+        return
+    pid = ULONG.from_address(record + 12).value  # EventHeader.ProcessId
+    if pid == os.getpid():
+        if GDI_CODE is None and value.value & 0x80000000:  # a synchronous request: _calibrate's read of the screen
+            GDI_CODE = value.value
+    elif gdi_read(value.value, GDI_CODE):
+        GDI_READS[pid] = time.monotonic()
+
+
+def _trace_properties():
+    return TRACE_PROPERTIES(size=ctypes.sizeof(TRACE_PROPERTIES), clock=1, wnode_flags=0x20000,  # QPC, TRACED_GUID
+                            mode=0x100, flush_seconds=1, name_offset=120)  # real time, delivered within a second
+
+
+def _gdi_start():
+    """Start our ETW session on Win32k's events, stopping one a crash left; the Windows error code, 0 if started."""
+    handle = c_uint64()
+    if (err := advapi32.StartTraceW(byref(handle), GDI_SESSION, byref(_trace_properties()))) == 183:  # already exists
+        advapi32.ControlTraceW(0, GDI_SESSION, byref(_trace_properties()), 1)  # EVENT_TRACE_CONTROL_STOP
+        err = advapi32.StartTraceW(byref(handle), GDI_SESSION, byref(_trace_properties()))
+    if err:
+        return err
+    ids = EVENT_IDS(keep=1, count=1, id=1)  # only event 1: the others are hundreds a second
+    only = FILTER(ctypes.addressof(ids), ctypes.sizeof(ids), 0x80000200)  # EVENT_FILTER_TYPE_EVENT_ID
+    for params in (TRACE_PARAMETERS(version=2, filter=ctypes.addressof(only), filters=1), None):  # None: no filter
+        if not (err := advapi32.EnableTraceEx2(handle, byref(WIN32K), 1, 5, 0x1400, 0, 0, params)):
+            return 0  # ENABLE_PROVIDER, verbose, keywords window update (0x1000) and audit (0x400)
+    _gdi_stop()
+    return err
+
+
+def _gdi_stop():
+    advapi32.ControlTraceW(0, GDI_SESSION, byref(_trace_properties()), 1)
+
+
+def _watch_gdi():
+    """Thread: hand Win32k's events to _on_event; if something stops our session, start it again."""
+    while True:
+        log = TRACE_LOGFILE(name=GDI_SESSION, mode=0x10000100,  # real time, EVENT_RECORD callback
+                            callback=ctypes.cast(_on_event, c_void_p).value)
+        if (handle := c_uint64(advapi32.OpenTraceW(byref(log)))).value != 0xFFFFFFFFFFFFFFFF:
+            advapi32.ProcessTrace(byref(handle), 1, None, None)  # returns when the session stops
+            advapi32.CloseTrace(handle)
+        time.sleep(5)
+        _gdi_start()
+
+
+def _calibrate():
+    """Thread: read one pixel of the screen each second until _on_event has seen which Type such a read logs."""
+    while GDI_CODE is None:
+        time.sleep(1)
+        screen = user32.GetDC(None)
+        gdi32.GetPixel(screen, 0, 0)
+        user32.ReleaseDC(None, screen)
+
+
 _mic_names = {}  # endpoint id -> friendly name
 
 
@@ -328,6 +472,7 @@ def sessions():
     if _screen_error:
         raise RuntimeError("screen capture watch: " + _screen_error)
     out = set(CAMS) | SCREENS | {("screen", "Desktop Duplication", pid) for pid in _duplicators()}
+    out |= {("screen", "GDI", pid) for pid in gdi_readers(GDI_READS, time.monotonic())}
     for dev in _capture_endpoints():
         dev_id = dev.GetId()
         if dev_id not in _mic_names:
