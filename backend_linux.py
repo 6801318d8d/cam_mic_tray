@@ -135,6 +135,16 @@ def unmute_microphones(names):
         subprocess.run(["pactl", "set-source-mute", name, "0"], capture_output=True, timeout=5)  # unplugged meanwhile: nothing to do
 
 
+def play(path):
+    """Play a WAV file without waiting: pw-play (pipewire-utils), else paplay (pulseaudio-utils)."""
+    for player in ("pw-play", "paplay"):
+        try:
+            subprocess.Popen([player, str(path)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return
+        except FileNotFoundError:
+            pass
+
+
 def close_program(pid):
     """Ask the process to end (SIGTERM); return why not, or None once done."""
     try:

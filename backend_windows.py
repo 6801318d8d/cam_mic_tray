@@ -11,10 +11,15 @@ October 2026 cumulative updates of Windows 11 (also thewh1teagle/vibe issue #170
 not used. Its privacy toggle ("Value" = "Deny") is not used either: set in the registry, it
 neither stopped a running stream nor blocked a new one.
 
-Screen sharing: Windows.Graphics.Capture (used by browsers, Teams, the Snipping Tool) runs the
-per-user service CaptureService_<LUID> while any program captures the screen or a window; the
-programs capturing are those with a thread started inside GraphicsCapture.dll. Captures through
-Desktop Duplication (DXGI) or GDI leave no trace a normal user can read, and are not seen.
+Screen sharing, two ways:
+  - Windows.Graphics.Capture (the Snipping Tool, OBS, some browsers' window sharing) runs the
+    per-user service CaptureService_<LUID> while any program captures the screen or a window;
+    the programs capturing are those with a thread started inside GraphicsCapture.dll;
+  - DXGI Desktop Duplication (WebRTC's whole-screen sharing in browsers and Teams, ffmpeg
+    ddagrab): the graphics kernel lists the processes duplicating each output in its
+    output-duplication snapshot (D3DKMTEscape, D3DKMT_ESCAPE_OUTPUTDUPL_SNAPSHOT, d3dkmthk.h).
+Captures that copy the screen with GDI (BitBlt) leave no trace a normal user can read, and are
+not seen.
 """
 
 import ctypes
@@ -24,8 +29,9 @@ import threading
 import time
 import traceback
 import winreg
+import winsound
 from ctypes import HRESULT, POINTER, byref, c_int, c_void_p, create_unicode_buffer
-from ctypes.wintypes import BOOL, DWORD, FILETIME, HANDLE, HMODULE, LONG, LPCWSTR, LPWSTR, ULONG
+from ctypes.wintypes import BOOL, DWORD, FILETIME, HANDLE, HMODULE, LONG, LPCWSTR, LPWSTR, UINT, ULONG, WCHAR
 
 import comtypes
 from comtypes import COMMETHOD, GUID, COMObject, IUnknown
@@ -67,6 +73,40 @@ class MODULEINFO(ctypes.Structure):
 psapi.GetModuleInformation.argtypes = [HANDLE, HMODULE, POINTER(MODULEINFO), DWORD]
 kernel32.Thread32First.argtypes = kernel32.Thread32Next.argtypes = [HANDLE, POINTER(THREADENTRY32)]
 advapi32.QueryServiceStatus.argtypes = [HANDLE, POINTER(SERVICE_STATUS)]
+
+
+class DISPLAY_DEVICEW(ctypes.Structure):
+    _fields_ = [("cb", DWORD), ("name", WCHAR * 32), ("string", WCHAR * 128), ("flags", DWORD),
+                ("id", WCHAR * 128), ("key", WCHAR * 128)]
+
+
+class OPENADAPTER(ctypes.Structure):  # D3DKMT_OPENADAPTERFROMGDIDISPLAYNAME
+    _fields_ = [("name", WCHAR * 32), ("adapter", UINT), ("luid_low", DWORD), ("luid_high", LONG), ("source", UINT)]
+
+
+class ESCAPE(ctypes.Structure):  # D3DKMT_ESCAPE
+    _fields_ = [("adapter", UINT), ("device", UINT), ("type", UINT), ("flags", UINT),
+                ("data", c_void_p), ("size", UINT), ("context", UINT)]
+
+
+class DUPL_HEADER(ctypes.Structure):  # D3DKMT_OUTPUTDUPL_SNAPSHOT, before its array of contexts
+    _fields_ = [("size", UINT), ("session_processes", UINT), ("active_connections", UINT),
+                ("sources", UINT), ("contexts", UINT), ("padding", UINT)]
+
+
+class DUPL_CONTEXT(ctypes.Structure):  # D3DKMT_OUTPUTDUPLCONTEXTSCOUNT entry: one duplication of one output
+    _fields_ = [("status", UINT), ("pid", c_void_p), ("presents", UINT), ("last_present", ctypes.c_int64),
+                ("last_mouse", ctypes.c_int64), ("name", ctypes.c_char * 16)]
+
+
+assert ctypes.sizeof(OPENADAPTER) == 80 and ctypes.sizeof(DUPL_HEADER) == 24 and ctypes.sizeof(DUPL_CONTEXT) == 56 and ctypes.sizeof(ESCAPE) == 32
+user32 = ctypes.WinDLL("user32")
+user32.EnumDisplayDevicesW.argtypes = [LPCWSTR, DWORD, POINTER(DISPLAY_DEVICEW), DWORD]
+gdi32 = ctypes.WinDLL("gdi32")
+gdi32.D3DKMTOpenAdapterFromGdiDisplayName.argtypes = [POINTER(OPENADAPTER)]
+gdi32.D3DKMTEscape.argtypes = [POINTER(ESCAPE)]
+gdi32.D3DKMTCloseAdapter.argtypes = [POINTER(UINT)]
+gdi32.D3DKMTOpenAdapterFromGdiDisplayName.restype = gdi32.D3DKMTEscape.restype = gdi32.D3DKMTCloseAdapter.restype = LONG
 
 
 # Media Foundation sensor activity interfaces (mfidl.h, Windows SDK 10.0.26100)
@@ -153,7 +193,7 @@ def start():
     threading.Thread(target=_watch_screen, daemon=True).start()
 
 
-SCREENS = frozenset()  # {("screen", "Screen capture", pid)}; pid 0: a capture whose program cannot be read
+SCREENS = frozenset()  # {("screen", "Windows.Graphics.Capture", pid)}; pid 0: a capture whose program cannot be read
 _screen_error = None
 
 
@@ -235,12 +275,43 @@ def _watch_screen():
             if not _capturing(services):
                 SCREENS, scanned = frozenset(), 0.0
             elif time.monotonic() - scanned > 5:
-                SCREENS = frozenset(("screen", "Screen capture", pid) for pid in _capturers() or {0})
+                SCREENS = frozenset(("screen", "Windows.Graphics.Capture", pid) for pid in _capturers() or {0})
                 scanned = time.monotonic()
             _screen_error = None
         except Exception:
             _screen_error = traceback.format_exc()
         time.sleep(0.5)
+
+
+def _duplicators():
+    """Pids duplicating a monitor now (DXGI Desktop Duplication), from each graphics card's snapshot; no admin needed."""
+    found, cards, dev, i = set(), set(), DISPLAY_DEVICEW(cb=ctypes.sizeof(DISPLAY_DEVICEW)), 0
+    while user32.EnumDisplayDevicesW(None, i, byref(dev), 0):
+        i += 1
+        card = OPENADAPTER(name=dev.name)
+        if not dev.flags & 1 or gdi32.D3DKMTOpenAdapterFromGdiDisplayName(byref(card)) < 0:  # attached to the desktop
+            continue
+        try:
+            if (luid := (card.luid_low, card.luid_high)) in cards:  # a card driving several monitors lists them all
+                continue
+            cards.add(luid)
+            head = DUPL_HEADER(size=ctypes.sizeof(DUPL_HEADER))
+            esc = ESCAPE(adapter=card.adapter, type=10, data=ctypes.addressof(head), size=head.size)  # OUTPUTDUPL_SNAPSHOT
+            if gdi32.D3DKMTEscape(byref(esc)) < 0 or not 24 <= head.size <= 1 << 20:  # the first call gives the size
+                continue
+            buf = ctypes.create_string_buffer(head.size)
+            DUPL_HEADER.from_buffer(buf).size = esc.size = head.size
+            esc.data = ctypes.addressof(buf)
+            if gdi32.D3DKMTEscape(byref(esc)) < 0:
+                continue
+            head = DUPL_HEADER.from_buffer(buf)
+            for k in range(min(head.sources * head.contexts, (head.size - 24) // 56)):
+                context = DUPL_CONTEXT.from_buffer(buf, 24 + 56 * k)
+                if context.status == 1 and context.pid:  # an active duplication
+                    found.add(context.pid)
+        finally:
+            gdi32.D3DKMTCloseAdapter(byref(UINT(card.adapter)))
+    return found
 
 
 _mic_names = {}  # endpoint id -> friendly name
@@ -256,7 +327,7 @@ def sessions():
     """{(kind, device name, pid)}: every capture stream, camera stream and screen capture running now."""
     if _screen_error:
         raise RuntimeError("screen capture watch: " + _screen_error)
-    out = set(CAMS) | SCREENS
+    out = set(CAMS) | SCREENS | {("screen", "Desktop Duplication", pid) for pid in _duplicators()}
     for dev in _capture_endpoints():
         dev_id = dev.GetId()
         if dev_id not in _mic_names:
@@ -297,6 +368,11 @@ def unmute_microphones(ids):
     for dev in AudioUtilities.GetAllDevices(EDataFlow.eCapture.value, DEVICE_STATE.ACTIVE.value):
         if dev.id in ids:
             dev.EndpointVolume.SetMute(0, None)
+
+
+def play(path):
+    """Play a WAV file without waiting."""
+    winsound.PlaySound(str(path), winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT)
 
 
 def close_program(pid):

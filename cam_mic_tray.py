@@ -15,7 +15,8 @@ The light, in the notification area:
     these in that order (hover it for all the programs); a pulsing frame around every monitor (red
     microphone, blue webcam, orange screen sharing, magenta several)
     and a message at the top of each, above every window ("In use - Microphone: app.exe"); in the
-    settings: frame shown or not, its thickness and pulse, the message shown or not, the colours;
+    settings: frame shown or not, its thickness and pulse, the message shown or not, the colours,
+    and an alarm (off by default) that sounds every N minutes while something is in use;
   - black OFF: devices cut off; menu "Reconnect microphone, webcam and screen" restores them;
   - magenta "!": the devices cannot be read (see the error log), so a broken light never
     looks like "all off".
@@ -43,10 +44,12 @@ import datetime
 import json
 import math
 import os
+import struct
 import sys
 import threading
 import time
 import traceback
+import wave
 from pathlib import Path
 
 if sys.platform.startswith("linux"):
@@ -56,7 +59,7 @@ if sys.platform.startswith("linux"):
 from PySide6.QtCore import QLockFile, QPoint, QPointF, QRectF, QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QGuiApplication, QIcon, QPainter, QPalette, QPen, QPixmap, QPolygon
 from PySide6.QtWidgets import (QApplication, QCheckBox, QColorDialog, QDialog, QFrame, QHBoxLayout, QLabel, QMenu,
-                               QPushButton, QSpinBox, QSystemTrayIcon, QToolButton, QVBoxLayout, QWidget)
+                               QPushButton, QScrollArea, QSpinBox, QSystemTrayIcon, QToolButton, QVBoxLayout, QWidget)
 
 import backend_linux
 
@@ -71,9 +74,11 @@ COLOURS = {"MIC": "#ff0000", "CAM": "#00a2ff", "SCR": "#ff8c00", "M+C": "#ff00ff
 TITLE = "Microphone and webcam light"
 DIR = (Path(os.environ["LOCALAPPDATA"]) if sys.platform == "win32"
        else Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state")) / "cam_mic_tray"
-LOG, SETTINGS, ERRORS = DIR / "cam_mic_log.csv", DIR / "settings.json", DIR / "errors.log"
+LOG, SETTINGS, ERRORS, ALARM = (DIR / "cam_mic_log.csv", DIR / "settings.json", DIR / "errors.log",
+                                DIR / "alarm.wav")
 DEFAULTS = {"ask_after_minutes": 10, "answer_seconds": 30,  # minutes: None = never ask, never cut
             "frame": True, "frame_px": 16, "frame_pulse": True, "frame_colours": COLOURS, "note": True,
+            "alarm": False, "alarm_minutes": 5,
             "cut": {}}  # what "Reconnect" must undo
 SNAPSHOT = {"sessions": frozenset(), "error": None}  # written by poll(), read by the Qt timer
 
@@ -127,6 +132,35 @@ def load_settings():
 def save_settings(settings):
     DIR.mkdir(parents=True, exist_ok=True)
     SETTINGS.write_text(json.dumps(settings, indent=2), encoding="utf-8")
+
+
+def alarm_sound():
+    """The alarm, three two-tone beeps (1.2 s), written once as a WAV file; its path."""
+    if not ALARM.exists():
+        rate, samples, n = 22050, [], 22050 // 10
+        for _ in range(3):
+            for freq in (880, 1320):  # 0.1 s each, faded in and out over 200 samples: no clicks
+                samples += [int(14000 * min(1, i / 200, (n - i) / 200) * math.sin(2 * math.pi * freq * i / rate))
+                            for i in range(n)]
+            samples += [0] * (rate // 5)
+        DIR.mkdir(parents=True, exist_ok=True)
+        with wave.open(str(ALARM), "wb") as f:
+            f.setnchannels(1)
+            f.setsampwidth(2)
+            f.setframerate(rate)
+            f.writeframes(struct.pack(f"<{len(samples)}h", *samples))
+    return ALARM
+
+
+def alarm_due(next_at, on, now, minutes):
+    """(ring now?, next alarm time): every N minutes from when something comes into use, while the alarm is on."""
+    if not on:
+        return False, None
+    if next_at is None:
+        return False, now + datetime.timedelta(minutes=minutes)
+    if now < next_at:
+        return False, next_at
+    return True, now + datetime.timedelta(minutes=minutes)
 
 
 def icons():
@@ -336,7 +370,10 @@ class SettingsDialog(QDialog):
         self.px = QSpinBox(minimum=1, maximum=50, value=settings["frame_px"], suffix=" px")
         self.minutes = QSpinBox(minimum=1, maximum=24 * 60, value=minutes or DEFAULTS["ask_after_minutes"], suffix=" minutes")
         self.seconds = QSpinBox(minimum=5, maximum=600, value=settings["answer_seconds"], suffix=" seconds")
-        for spin in (self.px, self.minutes, self.seconds):
+        self.alarm = Switch(checked=settings["alarm"])
+        self.alarm.toggled.connect(lambda on: on and backend.play(alarm_sound()))  # let it be heard once
+        self.alarm_minutes = QSpinBox(minimum=1, maximum=240, value=settings["alarm_minutes"], suffix=" minutes")
+        for spin in (self.px, self.minutes, self.seconds, self.alarm_minutes):
             spin.setMinimumWidth(130)
         self.colours, swatches = {**COLOURS, **settings["frame_colours"]}, QWidget()
         row = QHBoxLayout(swatches)
@@ -349,8 +386,9 @@ class SettingsDialog(QDialog):
             button.clicked.connect(lambda checked=False, b=button, l=label: self.pick(b, l))
             row.addWidget(button)
 
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(24, 20, 24, 20)
+        content = QWidget()  # scrolls when the screen is shorter than the window (a laptop at 150%); Close stays
+        layout = QVBoxLayout(content)
+        layout.setContentsMargins(24, 20, 24, 8)
         layout.setSpacing(8)
         layout.addWidget(text("While a device is in use", 2, bold=True))
         card = self.card(layout)
@@ -359,6 +397,9 @@ class SettingsDialog(QDialog):
                       self.row(card, "Pulse", "The frame fades in and out every 2 seconds.", self.pulse, indent=True)]
         self.row(card, "Message above every window", "Names the device and the program, at the top of each screen.", self.note)
         self.row(card, "Colours", "Click one to change it.", swatches)
+        self.row(card, "Alarm", "A short sound every few minutes, as long as something is in use.", self.alarm)
+        alarm_rows = [self.row(card, "Every", "Counted from when a device comes into use.", self.alarm_minutes,
+                               indent=True)]
         layout.addSpacing(12)
         layout.addWidget(text("Automatic turn-off", 2, bold=True))
         card = self.card(layout)
@@ -371,22 +412,32 @@ class SettingsDialog(QDialog):
                               "the programs that use the webcam or share the screen, and any program that turns them on "
                               "again, until you choose \"Reconnect microphone, webcam and screen\" in the menu.",
                               -1, secondary=True))
-        layout.addSpacing(12)
+        scroll = QScrollArea(widgetResizable=True, frameShape=QFrame.Shape.NoFrame,
+                             horizontalScrollBarPolicy=Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setWidget(content)
         footer, close = QHBoxLayout(), QPushButton("Close", default=True)
+        footer.setContentsMargins(24, 12, 24, 20)
         close.clicked.connect(self.accept)
         footer.addWidget(text("Changes are saved as you make them.", -1, secondary=True), 1)
         footer.addWidget(close)
-        layout.addLayout(footer)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        outer.addWidget(scroll)
+        outer.addLayout(footer)
 
-        for switch, rows in ((self.frame, frame_rows), (self.ask, ask_rows)):
+        for switch, rows in ((self.frame, frame_rows), (self.ask, ask_rows), (self.alarm, alarm_rows)):
             for w in rows:
                 switch.toggled.connect(w.setEnabled)
                 w.setEnabled(switch.isChecked())
-        for signal in (self.frame.toggled, self.pulse.toggled, self.note.toggled, self.ask.toggled,
-                       self.px.valueChanged, self.minutes.valueChanged, self.seconds.valueChanged):
+        for signal in (self.frame.toggled, self.pulse.toggled, self.note.toggled, self.ask.toggled, self.alarm.toggled,
+                       self.px.valueChanged, self.minutes.valueChanged, self.seconds.valueChanged,
+                       self.alarm_minutes.valueChanged):
             signal.connect(lambda *_: self.changed(self.values()))
         self.setMinimumWidth(640)
-        self.resize(640, self.heightForWidth(640))  # adjustSize() would size the wrapped texts for a narrower window
+        # the wrapped texts' height at the real width (adjustSize() would take a narrower one), within the screen
+        tall = content.heightForWidth(640) + footer.sizeHint().height()
+        self.resize(640, min(tall, QGuiApplication.primaryScreen().availableGeometry().height() - 60))
 
     @staticmethod
     def card(layout):
@@ -426,7 +477,8 @@ class SettingsDialog(QDialog):
     def values(self):
         return {"ask_after_minutes": self.minutes.value() if self.ask.isChecked() else None,
                 "answer_seconds": self.seconds.value(), "frame": self.frame.isChecked(), "frame_px": self.px.value(),
-                "frame_pulse": self.pulse.isChecked(), "frame_colours": self.colours, "note": self.note.isChecked()}
+                "frame_pulse": self.pulse.isChecked(), "frame_colours": self.colours, "note": self.note.isChecked(),
+                "alarm": self.alarm.isChecked(), "alarm_minutes": self.alarm_minutes.value()}
 
 
 class Question(QDialog):
@@ -463,6 +515,7 @@ class Light:
         self.since = None    # since when microphone or webcam are in use without a break
         self.question, self.deadline = None, None
         self.closed = set()  # pids closed while the webcam is cut, warned once each
+        self.next_alarm = None
         self.tick, self.shown, self.last_error, self.dialog = 0, None, None, None
         self.tray = QSystemTrayIcon(self.icons["idle"])
         self.tray.setToolTip(TITLE)  # the first tooltip also finds our entry in NotifyIconSettings (Windows)
@@ -529,6 +582,9 @@ class Light:
         colour = (colours[LABELS[top]] if len(live) == 1 else colours["M+C"]) if top else None
         self.frame.show(colour if s["frame"] or s["note"] else None, s["frame_px"],
                         s["frame_pulse"], s["frame"], f"In use - {using}" if top and s["note"] else None)
+        ring, self.next_alarm = alarm_due(self.next_alarm, bool(top) and s["alarm"], now, s["alarm_minutes"])
+        if ring:
+            backend.play(alarm_sound())
         self.reconnect_action.setEnabled(bool(cut))
         if hasattr(backend, "promote") and self.tick <= 120 and self.tick % 10 == 1:
             backend.promote(TITLE)  # during the first minute: Explorer adds its entry a moment after the icon
@@ -637,7 +693,15 @@ def selftest():
     assert backend_linux.screen_streams(dump[1:3], comm) == set()  # no screencast node
     assert backend.program(os.getpid()) != f"PID {os.getpid()}"
     app = QApplication.instance() or QApplication([])
+    five = datetime.timedelta(minutes=5)
+    assert alarm_due(None, True, t0, 5) == (False, t0 + five)  # the first one after N minutes
+    assert alarm_due(t0 + five, True, t1 - datetime.timedelta(seconds=1), 5) == (False, t0 + five)
+    assert alarm_due(t0 + five, True, t1, 5) == (True, t1 + five)
+    assert alarm_due(t0 + five, False, t1, 5) == (False, None)  # nothing in use, or the alarm off
+    with wave.open(str(alarm_sound())) as f:
+        assert f.getnframes() == round(1.2 * f.getframerate())
     custom = {**DEFAULTS, "ask_after_minutes": None, "frame": False, "frame_px": 12, "frame_pulse": False,
+              "alarm": True, "alarm_minutes": 3,
               "frame_colours": {**COLOURS, "CAM": "#00ff00"}, "note": False}
     for settings in (DEFAULTS, custom):  # the settings window gives back what it was given
         assert {**settings, **SettingsDialog(settings).values()} == settings

@@ -31,6 +31,8 @@ Not every way of capturing the screen can be seen: read [What it cannot see](#wh
 - Clicks go through the frame and the message. In the settings you can hide either of them,
   and change the frame's thickness and pulse and the four colours. Changes apply as you make
   them.
+- **Alarm** (off by default): a short sound every N minutes (default 5) as long as something
+  is in use.
 - **Log**: one row per session in `cam_mic_log.csv`, with start, stop, seconds, device type,
   device name and the program's path.
 - **Question after N minutes**: after N minutes of continuous use of the microphone, the
@@ -54,12 +56,14 @@ Some programs capture the screen in ways that leave nothing a normal user can re
 service starts, no event is logged, no device is opened. **While they capture, the light stays
 grey.**
 
-- **Windows**: the light sees captures made through Windows.Graphics.Capture. It does not see
-  captures made through Desktop Duplication (DXGI) or by copying the screen with GDI, for
-  example `ffmpeg -f gdigrab` or ffmpeg's `ddagrab`. Remote-desktop and recording tools
-  (AnyDesk, TeamViewer, OBS's display capture, some Zoom modes) may use either way: **we have
-  not tested them**, nor Teams, Meet or Discord. Seeing these captures would need
-  administrator rights (an ETW trace), which the light does not ask for.
+- **Windows**: the light sees captures made through Windows.Graphics.Capture and through
+  Desktop Duplication (DXGI), the two ways browsers and Teams share the screen (tested with
+  ffmpeg's `gfxcapture` and `ddagrab`). It does not see programs that copy the screen with GDI
+  (BitBlt), for example `ffmpeg -f gdigrab`: Windows reports those reads only to programs
+  running as administrator (an ETW trace of the Win32k provider), and the light does not ask
+  for administrator rights. Remote-desktop and recording tools (AnyDesk, TeamViewer, OBS, some
+  Zoom modes) may use any of the three ways: **we have not tested them**, nor Teams, Meet or
+  Discord.
 - **Windows**: a capture by a program run as administrator, or by another user, is seen, but
   its program cannot be named or closed: it shows as "unknown program".
 - **Linux**: the light sees screen sharing through KWin's PipeWire screencast (the portal that
@@ -90,7 +94,8 @@ grey.**
 - Windows 11.
 - Linux with PipeWire or PulseAudio and a tray that shows StatusNotifierItem icons (KDE
   Plasma does). On Fedora: `sudo dnf install pulseaudio-utils pipewire-utils xcb-util-cursor`
-  (`pactl`, `pw-dump` for screen sharing, and the library Qt's X11 backend needs).
+  (`pactl`, `pw-dump` for screen sharing, `pw-play` for the alarm, and the library Qt's X11
+  backend needs).
   **The Linux part has not been tested on a Linux desktop yet.**
 
 ## Run
@@ -126,6 +131,7 @@ In `%LOCALAPPDATA%\cam_mic_tray` on Windows, in `~/.local/state/cam_mic_tray` on
 | `cam_mic_log.csv` | one row per session: `start`, `stop`, `seconds`, `type` (Microphone, Webcam or Screen), `device`, `program` |
 | `settings.json` | N minutes, X seconds, the frame's settings, and what "Reconnect" must undo |
 | `errors.log` | errors, with their traceback |
+| `alarm.wav` | the alarm's sound, written at the first use; replace it with another WAV file to change it |
 
 ## How it works
 
@@ -133,7 +139,7 @@ In `%LOCALAPPDATA%\cam_mic_tray` on Windows, in `~/.local/state/cam_mic_tray` on
 | --- | --- | --- |
 | microphone in use | WASAPI audio sessions in the Active state on every capture device | PipeWire/PulseAudio recording streams (`pactl -f json list source-outputs`), monitor sources and paused streams excluded |
 | webcam in use | Media Foundation's sensor activity monitor (`MFCreateSensorActivityMonitor`) | processes holding `/dev/video*` open (`/proc/<pid>/fd`) |
-| screen shared | the per-user service `CaptureService_<id>` runs while any Windows.Graphics.Capture capture does; the program is the one with a thread started in `GraphicsCapture.dll` | KWin's PipeWire nodes `kwin-screencast-*` and the clients linked to them (`pw-dump`) |
+| screen shared | Windows.Graphics.Capture: the per-user service `CaptureService_<id>` runs while any capture does, and the program is the one with a thread started in `GraphicsCapture.dll`. Desktop Duplication: the graphics kernel's list of the processes duplicating each monitor (`D3DKMTEscape` with `D3DKMT_ESCAPE_OUTPUTDUPL_SNAPSHOT`, an idea taken from [ScreenLight](https://github.com/Zephkek/ScreenLight)) | KWin's PipeWire nodes `kwin-screencast-*` and the clients linked to them (`pw-dump`) |
 | microphone off | mute every capture device | `pactl set-source-mute` on every microphone |
 | webcam or screen sharing off | end the process (TerminateProcess) | SIGTERM to the process |
 
