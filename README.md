@@ -63,8 +63,8 @@ grey.**
   (BitBlt), for example `ffmpeg -f gdigrab`: Windows reports those reads only to programs
   running as administrator (an ETW trace of the Win32k provider), and the light does not ask
   for administrator rights. Remote-desktop and recording tools (AnyDesk, TeamViewer, OBS, some
-  Zoom modes) may use any of the three ways: **we have not tested them**, nor Teams, Meet or
-  Discord.
+  Zoom modes) may use any of the three ways: **we have not tested them**, nor Meet or Discord.
+  Teams' screen sharing is seen (through Desktop Duplication).
 - **Windows**: a capture by a program run as administrator, or by another user, is seen, but
   its program cannot be named or closed: it shows as "unknown program".
 - **Linux**: the light sees screen sharing through KWin's PipeWire screencast (the portal that
@@ -154,6 +154,9 @@ capture the screen every 5 seconds while a capture runs); the interface is Qt (P
   the tab.
 - The webcam's privacy switch cannot be used instead: set through the registry, it neither
   stopped a running stream nor blocked a new one in our tests.
+- A microphone muted inside a program (Teams' mute button, for one) usually stays open: the
+  program keeps recording and only stops sending, so the light stays on. To close it, use
+  "No, turn everything off" or the microphone's own switch.
 - A session shorter than half a second can be missed. Sessions still open when the computer
   shuts down are not logged.
 - On Linux, a program that uses the camera through the PipeWire portal (Flatpak apps) shows up
