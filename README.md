@@ -7,7 +7,7 @@ asks you after a while whether you are still using them, turning them off if you
 Windows 11 and Linux (KDE Plasma). One Python script, run with [uv](https://docs.astral.sh/uv/),
 no installer and no administrator rights.
 
-![A monitor while a program records from the microphone: a red frame around the screen and the message "In use - Microphone: ffmpeg.exe" at the top](docs/screenshot.jpg)
+![A monitor during a video call: a magenta frame around the screen and, at the top, the message "In use", then a microphone icon and chrome.exe, then the microphone, webcam and screen icons and ms-teams.exe](docs/screenshot.jpg)
 
 Not every way of capturing the screen can be seen: read [What it cannot see](#what-it-cannot-see).
 
