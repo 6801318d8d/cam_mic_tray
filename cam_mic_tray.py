@@ -4,6 +4,7 @@
 #   "pyside6-essentials",
 #   "pycaw; sys_platform == 'win32'",
 #   "comtypes; sys_platform == 'win32'",
+#   "python-xlib; sys_platform == 'linux'",
 # ]
 # ///
 """Taskbar light for microphone, webcam and screen-sharing use, a CSV log of every session, and an
@@ -716,6 +717,21 @@ def selftest():
     assert backend_linux.screen_streams(dump, comm) == {("screen", "Screen capture", 4321)}
     assert backend_linux.screen_streams(dump[:1], comm) == {("screen", "Screen capture", 0)}  # cast, client unknown
     assert backend_linux.screen_streams(dump[1:3], comm) == set()  # no screencast node
+    mask, area, me = 0x1FFFFF, 1920 * 1080, 0x400000  # X11: client 0x400000 reads; root is 0x1d7
+    get = lambda drawable, w, h, order="=": struct.pack(order + "BBHIhhHHI", 73, 2, 5, drawable, 0, 0, w, h, 0xFFFFFFFF)
+    shm = lambda drawable, w, h: struct.pack("=BBHIhhHHIB3xII", 130, 4, 8, drawable, 0, 0, w, h, 0xFFFFFFFF, 2, 9, 0)
+    copy = lambda src, w, h: struct.pack("=BxHIIIhhhhHH", 62, 7, src, me + 5, me + 6, 0, 0, 0, 0, w, h)
+    capture = lambda data, swapped=False: backend_linux.x11_capture(data, me, mask, area, 130, swapped)
+    assert capture(get(0x1D7, 1920, 1080)) and capture(shm(0x1D7, 1920, 1080)) and capture(copy(0x1D7, 1920, 1080))
+    assert capture(get(0x600003, 1000, 600))  # another program's window, more than a quarter of the screen
+    assert not capture(get(0x1D7, 16, 16))  # a colour picker's few pixels
+    assert not capture(get(me + 5, 1920, 1080))  # its own window
+    assert not capture(copy(0x600003, 1920, 1080))  # CopyArea counts only from the root window
+    assert not backend_linux.x11_capture(shm(0x1D7, 1920, 1080), me, mask, area, None)  # no MIT-SHM on this server
+    assert capture(get(0x1D7, 1920, 1080, "<" if sys.byteorder == "big" else ">"), swapped=True)
+    seen = {me: (10.0, 4321), 0x600000: (11.5, os.getpid()), 0x800000: (7.0, 55)}  # (last read, PID)
+    assert backend_linux.x11_readers(seen, 11.9) == {("screen", "X11", 4321)}  # not this very process, nor 55
+    assert backend_linux.x11_readers(seen, 12.5) == set()  # 2 seconds after the last read
     assert backend.program(os.getpid()) != f"PID {os.getpid()}"
     app = QApplication.instance() or QApplication([])
     five = datetime.timedelta(minutes=5)

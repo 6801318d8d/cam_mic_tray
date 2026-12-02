@@ -68,8 +68,14 @@ grey.**
 - **Windows**: a capture by a program run as administrator, or by another user, is seen, but
   its program cannot be named or closed: it shows as "unknown program".
 - **Linux**: the light sees screen sharing through KWin's PipeWire screencast (the portal that
-  browsers, OBS and video calls use on Plasma's Wayland session). In an X11 session any program
-  can read the screen without a trace, and is not seen.
+  browsers, OBS and video calls use on Plasma's Wayland session). In an X11 session it sees the
+  programs that copy an area of at least a quarter of the screen, from the screen itself or from
+  another program's window: screenshot tools, `ffmpeg -f x11grab`, and browsers sharing the whole
+  screen (tested with `xwd`, ImageMagick's `import` and `ffmpeg`, not yet with a browser). It
+  does not see programs that read the screen another way, such as OBS's window capture
+  (Composite and OpenGL) or a browser sharing a single window, nor anything on an X server
+  without the RECORD extension. A program stays listed for 2 seconds after its last read, so a
+  single screenshot shows too.
 - Windows marks a capture with a yellow border only if the capturing program asks for it
   (ffmpeg, for one, does not), so the border is no substitute.
 
@@ -91,7 +97,7 @@ grey.**
 ## Requirements
 
 - [uv](https://docs.astral.sh/uv/getting-started/installation/). It installs Python and the
-  dependencies (PySide6; on Windows also pycaw and comtypes) the first time.
+  dependencies (PySide6; on Windows also pycaw and comtypes, on Linux python-xlib) the first time.
 - Windows 11.
 - Linux with PipeWire or PulseAudio and a tray that shows StatusNotifierItem icons (KDE
   Plasma does). On Fedora: `sudo dnf install pulseaudio-utils pipewire-utils xcb-util-cursor`
@@ -140,7 +146,7 @@ In `%LOCALAPPDATA%\cam_mic_tray` on Windows, in `~/.local/state/cam_mic_tray` on
 | --- | --- | --- |
 | microphone in use | WASAPI audio sessions in the Active state on every capture device | PipeWire/PulseAudio recording streams (`pactl -f json list source-outputs`), monitor sources and paused streams excluded |
 | webcam in use | Media Foundation's sensor activity monitor (`MFCreateSensorActivityMonitor`) | processes holding `/dev/video*` open (`/proc/<pid>/fd`) |
-| screen shared | <ul><li>**Windows.Graphics.Capture**: the per-user service `CaptureService_<id>` runs while any capture does, and the program is the one with a thread started in `GraphicsCapture.dll`</li><li>**Desktop Duplication**: the graphics kernel's list of the processes duplicating each monitor (`D3DKMTEscape` with `D3DKMT_ESCAPE_OUTPUTDUPL_SNAPSHOT`, an idea taken from [ScreenLight](https://github.com/Zephkek/ScreenLight))</li></ul> | KWin's PipeWire nodes `kwin-screencast-*` and the clients linked to them (`pw-dump`) |
+| screen shared | <ul><li>**Windows.Graphics.Capture**: the per-user service `CaptureService_<id>` runs while any capture does, and the program is the one with a thread started in `GraphicsCapture.dll`</li><li>**Desktop Duplication**: the graphics kernel's list of the processes duplicating each monitor (`D3DKMTEscape` with `D3DKMT_ESCAPE_OUTPUTDUPL_SNAPSHOT`, an idea taken from [ScreenLight](https://github.com/Zephkek/ScreenLight))</li></ul> | <ul><li>**Wayland (KWin)**: KWin's PipeWire nodes `kwin-screencast-*` and the clients linked to them (`pw-dump`)</li><li>**X11 session**: the requests that read the screen (GetImage, MIT-SHM's ShmGetImage, CopyArea from the root window), copied to the light by the X server's RECORD extension, and their process from X-Resource (python-xlib)</li></ul> |
 | microphone off | mute every capture device | `pactl set-source-mute` on every microphone |
 | webcam or screen sharing off | end the process (TerminateProcess) | SIGTERM to the process |
 
