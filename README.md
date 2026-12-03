@@ -115,10 +115,13 @@ grey.**
   `gnome-extensions enable appindicatorsupport@rgcjonas.gmail.com`). Without a tray the frame,
   the message and the question still show, but there is no icon and no menu.
   On Fedora: `sudo dnf install pulseaudio-utils pipewire-utils xcb-util-cursor`
-  (`pactl`, `pw-dump` for the webcam and screen sharing through PipeWire, `pw-play` for the
-  alarm, and the library Qt's X11 backend needs).
+  (`pactl` to mute the microphones and to read them on PulseAudio, `pw-dump` for the
+  microphone, the webcam and screen sharing through PipeWire, `pw-play` for the alarm, and the
+  library Qt's X11 backend needs).
   **The Linux part has been tested on Fedora 45, in a virtual machine, in a Plasma 6.8.4
-  Wayland session and in a GNOME 51 session**: a virtual microphone, the kernel's virtual
+  Wayland session and in a GNOME 51 session**: a virtual microphone recorded through
+  PulseAudio and PipeWire (level meters, as pavucontrol's and GNOME's sound settings, are left
+  out), the kernel's virtual
   webcam (`vivid`) opened directly and through PipeWire, screen sharing through the portal,
   the frame, the message, the tray icon, the question, the turn-off and "Reconnect" work (the
   alarm and Quit were tested on Plasma). X11 captures were tested only on a virtual X server,
@@ -163,7 +166,7 @@ In `%LOCALAPPDATA%\cam_mic_tray` on Windows, in `~/.local/state/cam_mic_tray` on
 
 | | Windows (`backend_windows.py`) | Linux (`backend_linux.py`) |
 | --- | --- | --- |
-| microphone in use | WASAPI audio sessions in the Active state on every capture device | PipeWire/PulseAudio recording streams (`pactl -f json list source-outputs`), monitor sources and paused streams excluded |
+| microphone in use | WASAPI audio sessions in the Active state on every capture device | <ul><li>**PipeWire**: the clients with an active link from a microphone node (`media.class` `Audio/Source`) (`pw-dump`). Level meters (streams marked `stream.monitor`: pavucontrol's bars, GNOME's sound settings) and PipeWire's own loopbacks do not count, nor do paused streams. A program connected through pipewire-pulse is named by the PID it gives itself</li><li>**PulseAudio, or without `pw-dump`**: the recording streams (`pactl -f json list source-outputs`), monitor sources and paused streams excluded</li></ul> |
 | webcam in use | Media Foundation's sensor activity monitor (`MFCreateSensorActivityMonitor`) | <ul><li>processes holding `/dev/video*` open (`/proc/<pid>/fd`)</li><li>programs reading a camera through PipeWire (Flatpak apps, through the camera portal): the clients with an active link from a camera node (`media.class` `Video/Source`) (`pw-dump`)</li></ul> |
 | screen shared | <ul><li>**Windows.Graphics.Capture**: the per-user service `CaptureService_<id>` runs while any capture does, and the program is the one with a thread started in `GraphicsCapture.dll`</li><li>**Desktop Duplication**: the graphics kernel's list of the processes duplicating each monitor (`D3DKMTEscape` with `D3DKMT_ESCAPE_OUTPUTDUPL_SNAPSHOT`, an idea taken from [ScreenLight](https://github.com/Zephkek/ScreenLight))</li><li>**GDI**: each read of the screen logs an event of Windows' Win32k provider (event 1, with the same `Type` as the 1-pixel read the light makes at start), received through a real-time ETW session, as ScreenLight does too</li></ul> | <ul><li>**Wayland, any desktop**: the clients with an active link from a video stream that a program publishes in PipeWire (`media.class` `Stream/Output/Video`: the screencasts of KWin, Mutter and the wlroots portal) (`pw-dump`). A client connected through the portal carries the portal's PID (`pipewire.sec.pid`), so it is named by the PID it gives itself, or, in a Flatpak sandbox, whose PIDs are its own, by the oldest process with its name. Previews do not count: Plasma's taskbar thumbnails and the share dialog of KDE's portal</li><li>**X11 session**: the requests that read the screen (GetImage, MIT-SHM's ShmGetImage, CopyArea from the root window), copied to the light by the X server's RECORD extension, and their process from X-Resource (python-xlib)</li></ul> |
 | microphone off | mute every capture device | `pactl set-source-mute` on every microphone |
@@ -187,6 +190,8 @@ capture the screen every 5 seconds while a capture runs; GDI reads as Windows re
   shuts down are not logged.
 - On Linux, a Flatpak app that shares the screen or uses the camera through the portal is
   found by its name: if several programs have that name, the oldest one is named and closed.
+- On Linux with PulseAudio instead of PipeWire, a level meter (pavucontrol's bars, the sound
+  settings) counts as a program recording.
 - On Windows, Media Foundation may not see every camera driver or virtual camera.
 
 ## License

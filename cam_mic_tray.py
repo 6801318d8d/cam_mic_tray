@@ -740,7 +740,8 @@ def selftest():
                 "monitor_of_sink": None, "properties": {"device.class": "sound"}}]
     outputs = [{"source": 2, "corked": False, "properties": {"application.process.id": "123"}},
                {"source": 1, "corked": False, "properties": {"application.process.id": "124"}},  # records the speakers
-               {"source": 2, "corked": True, "properties": {"application.process.id": "125"}}]  # paused
+               {"source": 2, "corked": True, "properties": {"application.process.id": "125"}},  # paused
+               {"source": 2, "corked": False, "properties": {"application.process.id": "126", "stream.monitor": "true"}}]
     assert backend_linux.mic_streams(sources, outputs) == {("microphone", "USB Camera Mic", 123)}
     direct = [{"source": 2, "client": "7", "corked": False, "properties": {}}]  # pw-record: the pid is on its client
     assert backend_linux.mic_streams(sources, direct, [{"index": 7, "properties": {"application.process.id": "321"}}]) \
@@ -756,7 +757,7 @@ def selftest():
             link(80, 50, 60), node(51, "kwin_wayland", cast), node(61, "thumb", "Stream/Input/Video", 71), client(71, 99),
             link(81, 51, 61)]
     comm = {4321: "firefox", 99: "plasmashell", 555: "gst-launch-1.0", 1608: "xdg-desktop-por", 2: "kthreadd",
-            700: "firefox", 701: "firefox"}.get
+            700: "firefox", 701: "firefox", 3069: "parecord", 3071: "pw-record", 1225: "pipewire"}.get
     assert backend_linux.pw_streams(dump, comm) == {("screen", "Screen capture", 4321)}  # not plasmashell's thumbnail
     assert backend_linux.pw_streams(dump[:1], comm) == set()  # a stream nobody reads
     assert backend_linux.pw_streams([*dump[:3], link(80, 50, 60, "paused")], comm) == set()  # no frames flow
@@ -774,6 +775,13 @@ def selftest():
                                                                           "media.role": "Camera"}),
               node(90, "pwcons", "Stream/Input/Unknown", 86), client(86, 555), link(91, 81, 90)]
     assert backend_linux.pw_streams(camera, comm) == {("webcam", "/dev/video-none", 555)}  # no sysfs name: the device
+    reads = lambda i, cl, state="active", **more: [node(i, "rec", "Stream/Input/Audio", cl, **more), link(i + 1, 63, i, state)]
+    pulse = lambda i, pid: client(i, 1472, **{"client.api": "pipewire-pulse", "application.process.id": pid})  # 1472: pipewire-pulse
+    audio = [node(63, "vmic", "Audio/Source", **{"node.description": "VirtualMic"}),
+             *reads(78, 76), pulse(76, 3069), *reads(82, 77), client(77, 3071),  # parecord, pw-record
+             *reads(94, 92, **{"stream.monitor": True}), pulse(92, 3061),  # pavucontrol's level meter
+             *reads(67, 54), client(54, 1225), *reads(100, 102, "paused"), pulse(102, 3080)]  # PipeWire's loopback; corked
+    assert backend_linux.pw_streams(audio, comm) == {("microphone", "VirtualMic", 3069), ("microphone", "VirtualMic", 3071)}
     mask, area, me = 0x1FFFFF, 1920 * 1080, 0x400000  # X11: client 0x400000 reads; root is 0x1d7
     get = lambda drawable, w, h, order="=": struct.pack(order + "BBHIhhHHI", 73, 2, 5, drawable, 0, 0, w, h, 0xFFFFFFFF)
     shm = lambda drawable, w, h: struct.pack("=BBHIhhHHIB3xII", 130, 4, 8, drawable, 0, 0, w, h, 0xFFFFFFFF, 2, 9, 0)

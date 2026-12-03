@@ -1,9 +1,12 @@
 """Linux: who uses a microphone or a camera, and how to cut them off.
 
-Microphones: the recording streams (source-outputs) of PipeWire or PulseAudio, read with
-`pactl -f json` (on Fedora in the package pulseaudio-utils). Streams from a monitor source
-(recording what the speakers play) are not microphones and are skipped, as are paused
-(corked) ones.
+Microphones, when PipeWire carries the sound (pipewire-pulse): the PipeWire clients with an active link
+from a microphone's node (media.class Audio/Source), as for cameras below. Level meters (pavucontrol's
+bars, the desktops' sound settings) read the microphone too, but mark their streams stream.monitor and
+are skipped, as are PipeWire's own modules (loopbacks, echo cancelling). On PulseAudio, or without
+pw-dump: the recording streams (source-outputs) read with `pactl -f json` (on Fedora in the package
+pulseaudio-utils), without those from a monitor source (recording what the speakers play) and the paused
+(corked) ones; on PulseAudio level meters cannot be told apart and count. pactl also mutes the microphones.
 Cameras: the processes holding a /dev/video* device open (from /proc/<pid>/fd), named after
 /sys/class/video4linux/<device>/name. Only your own processes can be seen. A program that reads a camera
 through PipeWire (Flatpak apps, through the camera portal) leaves only PipeWire holding the device: it is
@@ -148,7 +151,7 @@ def mic_streams(sources, outputs, clients=()):
         src = by_index.get(o.get("source"))
         pid = int(o.get("properties", {}).get("application.process.id")
                   or client_pid.get(int(o.get("client") or -1)) or 0)
-        if src and pid and not o.get("corked"):
+        if src and pid and not o.get("corked") and o.get("properties", {}).get("stream.monitor") != "true":
             out.add(("microphone", src.get("description") or src["name"], pid))
     return out
 
@@ -207,9 +210,11 @@ def _portal_pid(client, comm, pids):
 def pw_streams(objs, comm=lambda pid: Path(f"/proc/{pid}/comm").read_text().strip(),
                pids=lambda: (int(p.name) for p in Path("/proc").glob("[0-9]*"))):
     """From `pw-dump`, whatever the desktop: {("screen", "Screen capture", pid)} for the clients reading a video
-    stream that a program publishes (Stream/Output/Video: the screencasts of KWin, Mutter, the wlroots portal), and
-    {("webcam", camera name, pid)} for the clients reading a camera node (Video/Source). Only active links count:
-    a paused or negotiating one carries no frames, and a stream nobody reads captures nothing."""
+    stream that a program publishes (Stream/Output/Video: the screencasts of KWin, Mutter, the wlroots portal),
+    {("webcam", camera name, pid)} for the clients reading a camera node (Video/Source), and
+    {("microphone", microphone name, pid)} for those reading a microphone (Audio/Source), level meters excluded.
+    Only active links count: a paused (corked) or negotiating one carries nothing, and a stream nobody reads
+    captures nothing."""
     props = lambda o: ((o or {}).get("info") or {}).get("props") or {}
     by_id = {o.get("id"): o for o in objs}
     nodes = [o for o in objs if o.get("type", "").endswith(":Node")]
@@ -217,19 +222,34 @@ def pw_streams(objs, comm=lambda pid: Path(f"/proc/{pid}/comm").read_text().stri
     cams = {o["id"]: _camera_name(path[5:]) if (path := str(props(o).get("object.path", ""))).startswith("v4l2:")
             else props(o).get("node.description") or props(o).get("node.name") or "Camera"
             for o in nodes if props(o).get("media.class") == "Video/Source"}
+    mics = {o["id"]: props(o).get("node.description") or props(o).get("node.name") or "Microphone"
+            for o in nodes if props(o).get("media.class") == "Audio/Source"}
     out = set()
     for link in objs:
         info = link.get("info") or {}
         if (not link.get("type", "").endswith(":Link") or info.get("state") != "active"
-                or (src := info.get("output-node-id")) not in casts | cams.keys()):
+                or (src := info.get("output-node-id")) not in casts | cams.keys() | mics.keys()):
             continue
-        client = props(by_id.get(int(props(by_id.get(info.get("input-node-id"))).get("client.id") or -1)))
+        reader = props(by_id.get(info.get("input-node-id")))
+        client = props(by_id.get(int(reader.get("client.id") or -1)))
         pid = int(client.get("pipewire.sec.pid") or client.get("application.process.id") or 0)
         portal = client.get("pipewire.access") == "portal"  # the connection was opened by the portal, for the program
         if portal:
             pid = _portal_pid(client, comm, pids) or pid
         if src in cams:
             out.add(("webcam", cams[src], pid))
+            continue
+        if src in mics:
+            if reader.get("stream.monitor") in (True, "true"):  # a level meter
+                continue
+            if client.get("client.api") == "pipewire-pulse":  # connected by pipewire-pulse: the program names itself
+                pid = int(client.get("application.process.id") or 0)
+            try:  # loopbacks of PipeWire's own modules (echo cancelling, remapped sources) are not programs
+                if pid and comm(pid).startswith(SHARED):
+                    continue
+            except OSError:
+                pass
+            out.add(("microphone", mics[src], pid))
             continue
         try:  # previews, not captures: Plasma's taskbar thumbnails, KDE's share dialog
             if pid and not portal and comm(pid).startswith(("plasmashell", "xdg-desktop-por")):
@@ -249,13 +269,21 @@ def _pw():
     return pw_streams(json.loads(dump))
 
 
+_sound_on_pipewire = None  # whether pipewire-pulse is the sound server, not PulseAudio (Ubuntu 22.04 runs both)
+
+
 def sessions():
-    sources = json.loads(_pactl("-f", "json", "list", "sources"))
-    pw = _pw()
+    global _sound_on_pipewire
+    graph = _pw()
+    if _sound_on_pipewire is None:
+        _sound_on_pipewire = "PipeWire" in json.loads(_pactl("-f", "json", "info")).get("server_name", "")
+    out = (graph or set()) | _x11_screens()
+    if graph is None or not _sound_on_pipewire:  # PulseAudio, or no pw-dump: the microphones from pactl
+        out |= mic_streams(json.loads(_pactl("-f", "json", "list", "sources")),
+                           json.loads(_pactl("-f", "json", "list", "source-outputs")),
+                           json.loads(_pactl("-f", "json", "list", "clients")))
     # with pw-dump, the programs behind PipeWire's own hold on a camera are its clients: do not list PipeWire itself
-    return (mic_streams(sources, json.loads(_pactl("-f", "json", "list", "source-outputs")),
-                        json.loads(_pactl("-f", "json", "list", "clients")))
-            | cam_streams(SHARED if pw is not None else ()) | (pw or set()) | _x11_screens())
+    return out | cam_streams(SHARED if graph is not None else ())
 
 
 def program(pid):
