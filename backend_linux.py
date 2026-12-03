@@ -6,7 +6,8 @@ bars, the desktops' sound settings) read the microphone too, but mark their stre
 are skipped, as are PipeWire's own modules (loopbacks, echo cancelling). On PulseAudio, or without
 pw-dump: the recording streams (source-outputs) read with `pactl -f json` (on Fedora in the package
 pulseaudio-utils), without those from a monitor source (recording what the speakers play) and the paused
-(corked) ones; on PulseAudio level meters cannot be told apart and count. pactl also mutes the microphones.
+(corked) ones; on PulseAudio level meters are told apart only by the volume control's name. pactl also mutes
+the microphones.
 Cameras: the processes holding a /dev/video* device open (from /proc/<pid>/fd), named after
 /sys/class/video4linux/<device>/name. Only your own processes can be seen. A program that reads a camera
 through PipeWire (Flatpak apps, through the camera portal) leaves only PipeWire holding the device: it is
@@ -142,17 +143,22 @@ def _microphones(sources):
             and s.get("properties", {}).get("device.class") != "monitor"]
 
 
+# volume controls, which read the microphones only to draw their level bars: GNOME Shell and plasma-pa skip the same
+METERS = ("org.PulseAudio.pavucontrol", "org.gnome.VolumeControl", "org.kde.kmixd", "org.kde.plasma-pa")
+
+
 def mic_streams(sources, outputs, clients=()):
     """{("microphone", microphone name, pid)} from `pactl -f json list sources`, `list source-outputs` and `list clients`
-    (programs that record through PipeWire directly, such as pw-record, give their pid only on their client)."""
+    (programs that record through PipeWire directly, such as pw-record, give their pid only on their client).
+    Level meters are skipped: PipeWire marks them stream.monitor; PulseAudio does not, so they go by METERS."""
     by_index = {s["index"]: s for s in _microphones(sources)}
     client_pid = {c["index"]: c.get("properties", {}).get("application.process.id") for c in clients}
     out = set()
     for o in outputs:
-        src = by_index.get(o.get("source"))
-        pid = int(o.get("properties", {}).get("application.process.id")
-                  or client_pid.get(int(o.get("client") or -1)) or 0)
-        if src and pid and not o.get("corked") and o.get("properties", {}).get("stream.monitor") != "true":
+        src, props = by_index.get(o.get("source")), o.get("properties", {})
+        pid = int(props.get("application.process.id") or client_pid.get(int(o.get("client") or -1)) or 0)
+        if (src and pid and not o.get("corked") and props.get("stream.monitor") != "true"
+                and props.get("application.id") not in METERS):
             out.add(("microphone", src.get("description") or src["name"], pid))
     return out
 

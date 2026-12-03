@@ -741,7 +741,9 @@ def selftest():
     outputs = [{"source": 2, "corked": False, "properties": {"application.process.id": "123"}},
                {"source": 1, "corked": False, "properties": {"application.process.id": "124"}},  # records the speakers
                {"source": 2, "corked": True, "properties": {"application.process.id": "125"}},  # paused
-               {"source": 2, "corked": False, "properties": {"application.process.id": "126", "stream.monitor": "true"}}]
+               {"source": 2, "corked": False, "properties": {"application.process.id": "126", "stream.monitor": "true"}},
+               {"source": 2, "corked": False, "properties": {"application.process.id": "127",  # a meter on PulseAudio
+                                                              "application.id": "org.PulseAudio.pavucontrol"}}]
     assert backend_linux.mic_streams(sources, outputs) == {("microphone", "USB Camera Mic", 123)}
     direct = [{"source": 2, "client": "7", "corked": False, "properties": {}}]  # pw-record: the pid is on its client
     assert backend_linux.mic_streams(sources, direct, [{"index": 7, "properties": {"application.process.id": "321"}}]) \
