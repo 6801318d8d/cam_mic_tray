@@ -21,6 +21,10 @@ Screen sharing on Wayland, whatever the desktop: the compositor (KWin, Mutter, t
 publishes every screen or window capture as a PipeWire video stream (media.class Stream/Output/Video),
 which exists only while something captures; the programs capturing are the PipeWire clients linked to
 it (`pw-dump`, on Fedora in the package pipewire-utils).
+Captures that do not pass through PipeWire (wlr-screencopy and the like: grim, wf-recorder, wayvnc) are known
+only to the compositor: niri (26.04 or later) reports them with the program's PID on its event stream
+($NIRI_SOCKET), Hyprland reports each capture session's start and stop on its event socket (.socket2.sock),
+without the program. Other compositors (sway, labwc, river) report nothing.
 Screen reads in an X11 session: X11 has no broker, any program may read the screen. The X server's
 RECORD extension copies to us the requests that read pixels (GetImage, MIT-SHM's ShmGetImage, and
 CopyArea from the root window), and X-Resource names the process that sent them (python-xlib).
@@ -32,6 +36,7 @@ import ctypes
 import json
 import os
 import signal
+import socket
 import struct
 import subprocess
 import sys
@@ -446,6 +451,81 @@ def _pw():
     return pw_streams(objs)
 
 
+def niri_update(casts, event):
+    """Apply one line of niri's event stream to casts: stream ID -> cast."""
+    if "CastsChanged" in event:  # the whole list, first thing after the request
+        casts.clear()
+        casts.update((c["stream_id"], c) for c in event["CastsChanged"]["casts"])
+    elif "CastStartedOrChanged" in event:
+        cast = event["CastStartedOrChanged"]["cast"]
+        casts[cast["stream_id"]] = cast
+    elif "CastStopped" in event:
+        casts.pop(event["CastStopped"]["stream_id"], None)
+
+
+def hypr_update(shares, line):
+    """Apply one line of Hyprland's event socket to shares: (kind, target) -> capture sessions open. Each session
+    reports its start and its stop (wf-recorder opens one per frame); a stop of a session opened before we listened
+    is ignored."""
+    if line.startswith("screencastv2>>"):
+        state, kind, target = (line[14:].split(",", 2) + ["", ""])[:3]
+        n = shares.pop((kind, target), 0) + (1 if state == "1" else -1)
+        if n > 0:
+            shares[kind, target] = n
+
+
+def wm_screens(casts, shares, seen):
+    """The screen captures only the compositor knows of: niri's wlr-screencopy casts, with their program; and, while
+    Hyprland reports a capture session open, one by an unknown program, unless a PipeWire screencast runs (the
+    portal's screencasts are capture sessions too, and that one names its program)."""
+    out = {("screen", "Screencopy", cast.get("pid") or 0) for cast in casts.values()
+           if cast.get("kind") == "WlrScreencopy" and cast.get("is_active")}
+    if shares and not any(kind == "screen" for kind, _, _ in seen):
+        out.add(("screen", "Screencopy", 0))
+    return out
+
+
+_wm = {"niri": {}, "hypr": {}}  # what _watch_compositor() last read, replaced whole at each event
+_wm_watch = None
+
+
+def _watch_compositor():
+    """Follow niri's event stream or Hyprland's event socket, whichever runs; started where the environment lacks
+    their variables (an autostart through systemd), the newest socket in $XDG_RUNTIME_DIR."""
+    run = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"))
+    newest = lambda pattern: max(run.glob(pattern), key=lambda p: p.stat().st_mtime, default=None)
+    his = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE")
+    niri = os.environ.get("NIRI_SOCKET") or newest("niri.*.sock")
+    hypr = run / "hypr" / his / ".socket2.sock" if his else newest("hypr/*/.socket2.sock")
+    if not (niri or hypr):
+        return
+    while True:
+        state = {}
+        try:
+            with socket.socket(socket.AF_UNIX) as s:
+                s.connect(str(niri or hypr))
+                if niri:
+                    s.sendall(b'"EventStream"\n')  # niri answers {"Ok":"Handled"}, then one event per line
+                for line in s.makefile(encoding="utf-8", errors="replace"):
+                    if niri:
+                        niri_update(state, json.loads(line))
+                    else:
+                        hypr_update(state, line.rstrip("\n"))
+                    _wm["niri" if niri else "hypr"] = dict(state)
+        except (OSError, ValueError):
+            pass
+        _wm.update(niri={}, hypr={})  # the compositor went away, or restarts
+        time.sleep(1)
+
+
+def _compositor_screens(seen):
+    global _wm_watch
+    if _wm_watch is None:
+        _wm_watch = threading.Thread(target=_watch_compositor, daemon=True)
+        _wm_watch.start()
+    return wm_screens(_wm["niri"], _wm["hypr"], seen)
+
+
 _sound_on_pipewire = None  # whether pipewire-pulse is the sound server, not PulseAudio (Ubuntu 22.04 runs both)
 
 
@@ -455,6 +535,7 @@ def sessions():
     if _sound_on_pipewire is None:
         _sound_on_pipewire = "PipeWire" in json.loads(_pactl("-f", "json", "info")).get("server_name", "")
     out = (graph or set()) | _x11_screens()
+    out |= _compositor_screens(out)
     if graph is None or not _sound_on_pipewire:  # PulseAudio, or no pw-dump: the microphones from pactl
         out |= mic_streams(json.loads(_pactl("-f", "json", "list", "sources")),
                            json.loads(_pactl("-f", "json", "list", "source-outputs")),

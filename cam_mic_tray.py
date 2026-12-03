@@ -83,7 +83,7 @@ LOG, SETTINGS, ERRORS, ALARM = (DIR / "cam_mic_log.csv", DIR / "settings.json", 
 DEFAULTS = {"ask_after_minutes": 10, "answer_seconds": 30,  # minutes: None = never ask, never cut
             "frame": True, "frame_px": 16, "frame_pulse": True, "frame_colours": COLOURS, "note": True,
             "alarm": False, "alarm_minutes": 5,
-            "screen_read_seconds": 3,  # GDI or X11 screen reads count as sharing once they last this long
+            "screen_read_seconds": 3,  # screen reads (GDI, X11, screencopy) count as sharing once they last this long
             "cut": {}}  # what "Reconnect" must undo
 SNAPSHOT = {"sessions": frozenset(), "error": None}  # written by poll(), read by the Qt timer
 
@@ -111,7 +111,7 @@ def update(open_, current, now, name):
     return [(*open_.pop(key), now, key[0], key[1]) for key in open_.keys() - current]
 
 
-READS = {"GDI", "X11"}  # screen reads, reported one by one
+READS = {"GDI", "X11", "Screencopy"}  # screen reads, reported one by one, or screenshots (grim on Hyprland)
 
 
 def steady(first, current, now, seconds):
@@ -462,8 +462,9 @@ class SettingsDialog(QDialog):
         layout.addWidget(text("Detection", 2, bold=True))
         card = self.card(layout)
         self.row(card, "Screen reads count after",
-                 "Programs that copy the screen piece by piece (GDI on Windows, X11 on Linux) count as sharing it "
-                 "once they keep reading this long. Thunderbird and Firefox read it once whenever they open a page.",
+                 "Programs that copy the screen piece by piece (GDI on Windows, X11 or screencopy on Linux) count as "
+                 "sharing it once they keep reading this long. Thunderbird and Firefox read it once whenever they open "
+                 "a page; a screenshot is a single read.",
                  self.read_seconds)
         scroll = QScrollArea(widgetResizable=True, frameShape=QFrame.Shape.NoFrame,
                              horizontalScrollBarPolicy=Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -803,6 +804,25 @@ def selftest():
             node(89, "ee_sie_spectrum", None, 120, **{"node.group": "ee_source_group"}), client(120, 3180),
             link(90, 63, 89), node(134, "parecord", "Stream/Input/Audio", 76), pulse(76, 3069), link(135, 85, 134)]
     assert backend_linux.pw_streams(easy, comm) == {("microphone", "Easy Effects Source", 3069)}  # not EasyEffects
+    casts = {}  # niri 26.04's event stream, as wayvnc with a VNC client connected showed it
+    wayvnc = {"stream_id": 1, "session_id": 1, "kind": "WlrScreencopy", "target": {"Output": {"name": "winit"}},
+              "is_dynamic_target": False, "is_active": True, "pid": 3125, "pw_node_id": None}
+    for event in [{"Ok": "Handled"}, {"CastsChanged": {"casts": []}}, {"CastStartedOrChanged": {"cast": wayvnc}},
+                  {"CastStartedOrChanged": {"cast": {**wayvnc, "stream_id": 2, "kind": "PipeWire", "pid": None}}}]:
+        backend_linux.niri_update(casts, event)
+    assert backend_linux.wm_screens(casts, {}, set()) == {("screen", "Screencopy", 3125)}  # PipeWire's: from the graph
+    backend_linux.niri_update(casts, {"CastStopped": {"stream_id": 1}})
+    assert backend_linux.wm_screens(casts, {}, set()) == set()
+    shares = {}  # Hyprland 0.57's event socket, as grim, wf-recorder and wayvnc showed it
+    for line in ["screencast>>1,monitor", "screencastv2>>1,monitor,Virtual-1", "screencastv2>>1,region,Virtual-1",
+                 "screencastv2>>1,region,Virtual-1", "screencastv2>>0,region,Virtual-1", "workspace>>2"]:
+        backend_linux.hypr_update(shares, line)
+    assert shares == {("monitor", "Virtual-1"): 1, ("region", "Virtual-1"): 1}
+    assert backend_linux.wm_screens({}, shares, set()) == {("screen", "Screencopy", 0)}  # Hyprland names no program
+    assert backend_linux.wm_screens({}, shares, {("screen", "Screen capture", 4321)}) == set()  # the portal's
+    for line in ["screencastv2>>0,monitor,Virtual-1", "screencastv2>>0,region,Virtual-1", "screencastv2>>0,window,x"]:
+        backend_linux.hypr_update(shares, line)
+    assert shares == {}  # the last stop belongs to a session opened before we listened
     objs = {}  # pw-dump --monitor: the whole graph, then what changed or went away
     backend_linux.graph_update(objs, [*dump[:4], {"id": 40, "type": "PipeWire:Interface:Metadata", "metadata": []}])
     backend_linux.graph_update(objs, [link(80, 50, 60, "paused"), {"id": 70, "info": None}])
