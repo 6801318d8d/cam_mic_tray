@@ -6,7 +6,8 @@ Microphones: the recording streams (source-outputs) of PipeWire or PulseAudio, r
 (corked) ones.
 Cameras: the processes holding a /dev/video* device open (from /proc/<pid>/fd), named after
 /sys/class/video4linux/<device>/name. Only your own processes can be seen.
-Screen sharing (KDE Plasma on Wayland): KWin's PipeWire stream nodes, named kwin-screencast-*,
+Screen sharing (KDE Plasma on Wayland): KWin's PipeWire stream nodes, named kwin-screencast-* (in
+media.name since KWin 6.8, whose node.name is kwin_wayland),
 exist only while something captures the screen or a window; the programs capturing are the
 PipeWire clients linked to them (`pw-dump`, on Fedora in the package pipewire-utils).
 Screen reads in an X11 session: X11 has no broker, any program may read the screen. The X server's
@@ -180,8 +181,9 @@ def screen_streams(objs, comm=lambda pid: Path(f"/proc/{pid}/comm").read_text().
     pid 0 if one runs but its client cannot be found."""
     props = lambda o: ((o or {}).get("info") or {}).get("props") or {}
     by_id = {o.get("id"): o for o in objs}
-    casts = {o["id"] for o in objs
-             if o.get("type", "").endswith(":Node") and str(props(o).get("node.name", "")).startswith("kwin-screencast-")}
+    # KWin 6.8 names every stream node kwin_wayland and puts kwin-screencast-<output> in media.name
+    casts = {o["id"] for o in objs if o.get("type", "").endswith(":Node")
+             and any(str(props(o).get(k, "")).startswith("kwin-screencast-") for k in ("node.name", "media.name"))}
     out = set()
     for link in objs:
         info = link.get("info") or {}

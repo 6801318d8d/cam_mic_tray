@@ -246,8 +246,10 @@ class Frame:
     """Click-through frame around every screen's work area (it can pulse), and a message at the top of each
     screen, above every window; in one colour, or hidden."""
 
+    # on Linux (XWayland) KWin lists Tool windows on Plasma's taskbar; unmanaged windows stay off it, still on top
     FLAGS = (Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint
-             | Qt.WindowType.WindowTransparentForInput | Qt.WindowType.WindowDoesNotAcceptFocus)
+             | Qt.WindowType.WindowTransparentForInput | Qt.WindowType.WindowDoesNotAcceptFocus
+             | (Qt.WindowType.X11BypassWindowManagerHint if sys.platform.startswith("linux") else Qt.WindowType.Widget))
 
     def __init__(self):
         self.sides, self.notes, self.key = [], [], None
@@ -753,6 +755,9 @@ def selftest():
     assert backend_linux.screen_streams(dump, comm) == {("screen", "Screen capture", 4321)}
     assert backend_linux.screen_streams(dump[:1], comm) == {("screen", "Screen capture", 0)}  # cast, client unknown
     assert backend_linux.screen_streams(dump[1:3], comm) == set()  # no screencast node
+    kwin68 = {"id": 52, "type": "PipeWire:Interface:Node",  # as Plasma 6.8.4 dumps it: the name is in media.name
+              "info": {"props": {"node.name": "kwin_wayland", "media.name": "kwin-screencast-Virtual-1"}}}
+    assert backend_linux.screen_streams([kwin68, *dump[1:3], link(82, 52, 60)], comm) == {("screen", "Screen capture", 4321)}
     mask, area, me = 0x1FFFFF, 1920 * 1080, 0x400000  # X11: client 0x400000 reads; root is 0x1d7
     get = lambda drawable, w, h, order="=": struct.pack(order + "BBHIhhHHI", 73, 2, 5, drawable, 0, 0, w, h, 0xFFFFFFFF)
     shm = lambda drawable, w, h: struct.pack("=BBHIhhHHIB3xII", 130, 4, 8, drawable, 0, 0, w, h, 0xFFFFFFFF, 2, 9, 0)

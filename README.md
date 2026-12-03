@@ -110,10 +110,11 @@ grey.**
   Plasma does). On Fedora: `sudo dnf install pulseaudio-utils pipewire-utils xcb-util-cursor`
   (`pactl`, `pw-dump` for screen sharing, `pw-play` for the alarm, and the library Qt's X11
   backend needs).
-  **The Linux part has been tested only in a Plasma 6.8 session on Fedora 45 without a
-  screen** (in WSL2): the microphone, the frame, the message, the tray icon, the question, the
-  turn-off, "Reconnect" and the alarm work. Screen sharing was tested only with a simulated
-  KWin stream, X11 captures on a virtual X server, and the webcam not at all.
+  **The Linux part has been tested in a Plasma 6.8.4 Wayland session on Fedora 45, in a
+  virtual machine**: a virtual microphone, the kernel's virtual webcam (`vivid`), screen
+  sharing through the portal, the frame, the message, the tray icon, the question, the
+  turn-off, "Reconnect", the alarm and Quit work. X11 captures were tested only on a virtual X
+  server, since Fedora 45 has no Plasma X11 session.
 
 ## Run
 
@@ -156,7 +157,7 @@ In `%LOCALAPPDATA%\cam_mic_tray` on Windows, in `~/.local/state/cam_mic_tray` on
 | --- | --- | --- |
 | microphone in use | WASAPI audio sessions in the Active state on every capture device | PipeWire/PulseAudio recording streams (`pactl -f json list source-outputs`), monitor sources and paused streams excluded |
 | webcam in use | Media Foundation's sensor activity monitor (`MFCreateSensorActivityMonitor`) | processes holding `/dev/video*` open (`/proc/<pid>/fd`) |
-| screen shared | <ul><li>**Windows.Graphics.Capture**: the per-user service `CaptureService_<id>` runs while any capture does, and the program is the one with a thread started in `GraphicsCapture.dll`</li><li>**Desktop Duplication**: the graphics kernel's list of the processes duplicating each monitor (`D3DKMTEscape` with `D3DKMT_ESCAPE_OUTPUTDUPL_SNAPSHOT`, an idea taken from [ScreenLight](https://github.com/Zephkek/ScreenLight))</li><li>**GDI**: each read of the screen logs an event of Windows' Win32k provider (event 1, with the same `Type` as the 1-pixel read the light makes at start), received through a real-time ETW session, as ScreenLight does too</li></ul> | <ul><li>**Wayland (KWin)**: KWin's PipeWire nodes `kwin-screencast-*` and the clients linked to them (`pw-dump`)</li><li>**X11 session**: the requests that read the screen (GetImage, MIT-SHM's ShmGetImage, CopyArea from the root window), copied to the light by the X server's RECORD extension, and their process from X-Resource (python-xlib)</li></ul> |
+| screen shared | <ul><li>**Windows.Graphics.Capture**: the per-user service `CaptureService_<id>` runs while any capture does, and the program is the one with a thread started in `GraphicsCapture.dll`</li><li>**Desktop Duplication**: the graphics kernel's list of the processes duplicating each monitor (`D3DKMTEscape` with `D3DKMT_ESCAPE_OUTPUTDUPL_SNAPSHOT`, an idea taken from [ScreenLight](https://github.com/Zephkek/ScreenLight))</li><li>**GDI**: each read of the screen logs an event of Windows' Win32k provider (event 1, with the same `Type` as the 1-pixel read the light makes at start), received through a real-time ETW session, as ScreenLight does too</li></ul> | <ul><li>**Wayland (KWin)**: KWin's PipeWire stream nodes, named `kwin-screencast-*` (in `media.name` since KWin 6.8), and the clients linked to them (`pw-dump`)</li><li>**X11 session**: the requests that read the screen (GetImage, MIT-SHM's ShmGetImage, CopyArea from the root window), copied to the light by the X server's RECORD extension, and their process from X-Resource (python-xlib)</li></ul> |
 | microphone off | mute every capture device | `pactl set-source-mute` on every microphone |
 | webcam or screen sharing off | end the process (TerminateProcess) | SIGTERM to the process |
 
