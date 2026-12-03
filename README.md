@@ -174,7 +174,9 @@ In `%LOCALAPPDATA%\cam_mic_tray` on Windows, in `~/.local/state/cam_mic_tray` on
 
 The devices are read twice a second, in a thread of their own (on Windows, the programs that
 capture the screen every 5 seconds while a capture runs; GDI reads as Windows reports them,
-1-2 seconds late); the interface is Qt (PySide6).
+1-2 seconds late; on Linux, PipeWire's graph is kept up to date by `pw-dump --monitor`, which
+prints only what changes, so no `pw-dump` is started at each read); the interface is Qt
+(PySide6).
 
 ## Limits
 

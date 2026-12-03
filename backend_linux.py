@@ -21,6 +21,7 @@ CopyArea from the root window), and X-Resource names the process that sent them 
 Reads through other paths (Composite and OpenGL, as OBS's window capture) are not seen.
 """
 
+import atexit
 import json
 import os
 import signal
@@ -260,13 +261,61 @@ def pw_streams(objs, comm=lambda pid: Path(f"/proc/{pid}/comm").read_text().stri
     return out
 
 
+def graph_update(objs, batch):
+    """Apply one batch of `pw-dump --monitor` to objs ({id: object}): it prints every object that changed, whole,
+    and {"id": N, "info": null} for each one that went away. Metadata objects (no info at all) come with only the
+    entries that changed, so they stay incomplete: nothing here reads them."""
+    for o in batch:
+        if o.keys() == {"id", "info"} and o["info"] is None:
+            objs.pop(o["id"], None)
+        else:
+            objs[o["id"]] = o
+
+
+_graph = None  # PipeWire's objects as _watch_graph() keeps them; None until its first batch, or while it is down
+_watch = None
+
+
+def _watch_graph():
+    """Follow `pw-dump --monitor`, which prints a batch ("[" and "]" on lines of their own) only when the graph
+    changes: the graph is then read without starting a pw-dump at every look, which also kept PipeWire busy."""
+    global _graph
+    while True:
+        try:
+            proc = subprocess.Popen(["pw-dump", "--monitor", "--no-colors"], stdout=subprocess.PIPE, text=True)
+        except FileNotFoundError:
+            return
+        atexit.register(proc.kill)  # else it outlives the light until the graph next changes
+        objs, lines = {}, []
+        try:
+            for line in proc.stdout:
+                lines.append(line)
+                if line.rstrip() == "]":
+                    graph_update(objs, json.loads("".join(lines)))
+                    lines = []
+                    _graph = list(objs.values())
+        except ValueError:  # a batch it could not read: start again from a whole graph
+            pass
+        finally:
+            _graph = None  # PipeWire restarted, or the batch above: one-shot pw-dumps until the watch is back
+            proc.kill()
+            proc.wait()
+        time.sleep(1)
+
+
 def _pw():
     """pw_streams() of the current graph; None without pw-dump (pipewire-utils not installed)."""
-    try:
-        dump = subprocess.run(["pw-dump"], capture_output=True, text=True, check=True, timeout=5).stdout
-    except FileNotFoundError:
-        return None
-    return pw_streams(json.loads(dump))
+    global _watch
+    if _watch is None:
+        _watch = threading.Thread(target=_watch_graph, daemon=True)
+        _watch.start()
+    objs = _graph
+    if objs is None:
+        try:
+            objs = json.loads(subprocess.run(["pw-dump"], capture_output=True, text=True, check=True, timeout=5).stdout)
+        except FileNotFoundError:
+            return None
+    return pw_streams(objs)
 
 
 _sound_on_pipewire = None  # whether pipewire-pulse is the sound server, not PulseAudio (Ubuntu 22.04 runs both)

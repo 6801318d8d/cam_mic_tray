@@ -782,6 +782,10 @@ def selftest():
              *reads(94, 92, **{"stream.monitor": True}), pulse(92, 3061),  # pavucontrol's level meter
              *reads(67, 54), client(54, 1225), *reads(100, 102, "paused"), pulse(102, 3080)]  # PipeWire's loopback; corked
     assert backend_linux.pw_streams(audio, comm) == {("microphone", "VirtualMic", 3069), ("microphone", "VirtualMic", 3071)}
+    objs = {}  # pw-dump --monitor: the whole graph, then what changed or went away
+    backend_linux.graph_update(objs, [*dump[:4], {"id": 40, "type": "PipeWire:Interface:Metadata", "metadata": []}])
+    backend_linux.graph_update(objs, [link(80, 50, 60, "paused"), {"id": 70, "info": None}])
+    assert sorted(objs) == [40, 50, 60, 80] and objs[80]["info"]["state"] == "paused"  # metadata has no info: kept
     mask, area, me = 0x1FFFFF, 1920 * 1080, 0x400000  # X11: client 0x400000 reads; root is 0x1d7
     get = lambda drawable, w, h, order="=": struct.pack(order + "BBHIhhHHI", 73, 2, 5, drawable, 0, 0, w, h, 0xFFFFFFFF)
     shm = lambda drawable, w, h: struct.pack("=BBHIhhHHIB3xII", 130, 4, 8, drawable, 0, 0, w, h, 0xFFFFFFFF, 2, 9, 0)
