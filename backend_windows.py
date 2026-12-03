@@ -515,6 +515,11 @@ def unmute_microphones(ids):
             dev.EndpointVolume.SetMute(0, None)
 
 
+def bypasses_mute(pid):
+    """Whether the process records where mute_microphones() does not reach: not seen on Windows."""
+    return False
+
+
 def play(path):
     """Play a WAV file without waiting."""
     winsound.PlaySound(str(path), winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT)

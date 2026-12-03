@@ -42,8 +42,9 @@ Not every way of capturing the screen can be seen: read [What it cannot see](#wh
   - "Yes, I am using them" starts the N minutes again.
   - "No, turn everything off", closing the window, or no answer within X seconds turns
     everything off: every microphone is muted (programs keep running and record silence), and
-    the programs using the webcam or sharing the screen are closed, as is any program that
-    turns them on later, until you choose "Reconnect microphone, webcam and screen" in the
+    the programs using the webcam or sharing the screen are closed (on Linux, also those
+    recording straight from the sound card, which the mute does not reach), as is any program
+    that turns them on later, until you choose "Reconnect microphone, webcam and screen" in the
     menu.
   - Settings (left click on the icon, or menu "Settings..."): N minutes (default 10) or
     never, X seconds (default 30).
@@ -170,7 +171,7 @@ In `%LOCALAPPDATA%\cam_mic_tray` on Windows, in `~/.local/state/cam_mic_tray` on
 | microphone in use | WASAPI audio sessions in the Active state on every capture device | <ul><li>**PipeWire**: the clients with an active link from a microphone node (`media.class` `Audio/Source`, or `Audio/Source/Virtual` as EasyEffects' microphone) (`pw-dump`). Level meters (streams marked `stream.monitor`: pavucontrol's bars, GNOME's sound settings) and PipeWire's own loopbacks do not count, nor do paused streams, nor a virtual microphone's own chain (EasyEffects' filters, nodes in its `node.group` or `node.link-group`), so the program reading the virtual microphone is named. A program connected through pipewire-pulse is named by the PID it gives itself</li><li>**straight from the sound card (ALSA)**, past PipeWire or PulseAudio: the capture devices in the `RUNNING` state and their owner (`/proc/asound/card*/pcm*c/sub*/status`), the sound servers' own recordings excluded</li><li>**PulseAudio, or without `pw-dump`**: the recording streams (`pactl -f json list source-outputs`), monitor sources, paused streams and level meters excluded (PulseAudio does not mark them: they go by the name of the volume control, `application.id`, as in GNOME Shell and plasma-pa)</li></ul> |
 | webcam in use | Media Foundation's sensor activity monitor (`MFCreateSensorActivityMonitor`) | <ul><li>processes holding a camera's `/dev/video*` open (`/proc/<pid>/fd`), looked for only when inotify reports a device opened or closed, and every 30 seconds; devices that capture nothing (codecs, metadata nodes) skipped, as udev's `ID_V4L_CAPABILITIES` tells</li><li>programs reading a camera through PipeWire (Flatpak apps, through the camera portal): the clients with an active link from a camera node (`media.class` `Video/Source`) (`pw-dump`)</li></ul> |
 | screen shared | <ul><li>**Windows.Graphics.Capture**: the per-user service `CaptureService_<id>` runs while any capture does, and the program is the one with a thread started in `GraphicsCapture.dll`</li><li>**Desktop Duplication**: the graphics kernel's list of the processes duplicating each monitor (`D3DKMTEscape` with `D3DKMT_ESCAPE_OUTPUTDUPL_SNAPSHOT`, an idea taken from [ScreenLight](https://github.com/Zephkek/ScreenLight))</li><li>**GDI**: each read of the screen logs an event of Windows' Win32k provider (event 1, with the same `Type` as the 1-pixel read the light makes at start), received through a real-time ETW session, as ScreenLight does too</li></ul> | <ul><li>**Wayland, any desktop**: the clients with an active link from a video stream that a program publishes in PipeWire (`media.class` `Stream/Output/Video`: the screencasts of KWin, Mutter and the wlroots portal) (`pw-dump`). A client connected through the portal carries the portal's PID (`pipewire.sec.pid`), so it is named by the PID it gives itself, or, in a Flatpak sandbox, whose PIDs are its own, by the oldest process with its name. Previews do not count: Plasma's taskbar thumbnails and the share dialog of KDE's portal</li><li>**X11 session**: the requests that read the screen (GetImage, MIT-SHM's ShmGetImage, CopyArea from the root window), copied to the light by the X server's RECORD extension, and their process from X-Resource (python-xlib)</li></ul> |
-| microphone off | mute every capture device | `pactl set-source-mute` on every microphone |
+| microphone off | mute every capture device | `pactl set-source-mute` on every microphone; SIGTERM to the programs recording straight from the sound card (ALSA) |
 | webcam or screen sharing off | end the process (TerminateProcess) | SIGTERM to the process |
 
 The devices are read twice a second, in a thread of their own (on Windows, the programs that
@@ -187,9 +188,6 @@ webcam open are looked for only after inotify reports one opened or closed); the
   the tab.
 - The webcam's privacy switch cannot be used instead: set through the registry, it neither
   stopped a running stream nor blocked a new one in our tests.
-- On Linux, "No, turn everything off" mutes the microphones through PipeWire or PulseAudio: a
-  program recording straight from the sound card (ALSA) is shown, but may keep recording. Close
-  it yourself.
 - A microphone muted inside a program (Teams' mute button, for one) usually stays open: the
   program keeps recording and only stops sending, so the light stays on. To close it, use
   "No, turn everything off" or the microphone's own switch.

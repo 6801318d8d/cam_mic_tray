@@ -10,7 +10,7 @@ capture device's state and owner in /proc/asound/card*/pcm*c/sub*/status. On Pul
 pw-dump: the recording streams (source-outputs) read with `pactl -f json` (on Fedora in the package
 pulseaudio-utils), without those from a monitor source (recording what the speakers play) and the paused
 (corked) ones; on PulseAudio level meters are told apart only by the volume control's name. pactl also mutes
-the microphones.
+the microphones; a program recording straight from a sound card is past that mute, so it is closed instead.
 Cameras: the processes holding a /dev/video* device open (from /proc/<pid>/fd), named after
 /sys/class/video4linux/<device>/name, looked for only when inotify reports a device opened or closed (and
 every 30 seconds); devices that capture nothing (codecs, metadata nodes) are skipped, as udev's
@@ -464,6 +464,11 @@ def mute_microphones():
 def unmute_microphones(names):
     for name in names:
         subprocess.run(["pactl", "set-source-mute", name, "0"], capture_output=True, timeout=5)  # unplugged meanwhile: nothing to do
+
+
+def bypasses_mute(pid, *where):
+    """Whether the process records straight from a sound card (ALSA), where mute_microphones() does not reach."""
+    return any(p == pid for _, _, p in alsa_streams(*where))
 
 
 def play(path):

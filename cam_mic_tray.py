@@ -680,10 +680,13 @@ class Light:
                               + "To turn them on again: menu, Reconnect microphone, webcam and screen.")
 
     def close_users(self):
-        """Close every program that uses a webcam or captures the screen while that device is cut; one line each."""
-        notes = []
+        """Close every program that uses a webcam or captures the screen while that device is cut, and those
+        recording past the microphones' mute (straight from the sound card on Linux); one line each."""
+        notes, cut = [], self.settings["cut"]
         for kind, device, pid in list(self.open):
-            if kind in self.settings["cut"].keys() - {"microphone"} and pid != os.getpid() and pid not in self.closed:
+            if pid == os.getpid() or pid in self.closed or kind not in cut:
+                continue
+            if kind != "microphone" or pid and backend.bypasses_mute(pid):
                 self.closed.add(pid)
                 why = backend.close_program(pid) if pid else "its program is unknown: elevated, or another user's"
                 program = Path(self.open[kind, device, pid][1]).name
@@ -803,6 +806,8 @@ def selftest():
             Path(asound, "card0", pcm).write_text(text)
         assert backend_linux.alsa_streams(Path(asound), {2192: "arecord", 1224: "pipewire"}.get) \
             == {("microphone", "Loopback PCM", 2192)}
+        assert backend_linux.bypasses_mute(2192, Path(asound), {2192: "arecord", 1224: "pipewire"}.get)  # closed at turn-off
+        assert not backend_linux.bypasses_mute(1224, Path(asound), {2192: "arecord", 1224: "pipewire"}.get)
     mask, area, me = 0x1FFFFF, 1920 * 1080, 0x400000  # X11: client 0x400000 reads; root is 0x1d7
     get = lambda drawable, w, h, order="=": struct.pack(order + "BBHIhhHHI", 73, 2, 5, drawable, 0, 0, w, h, 0xFFFFFFFF)
     shm = lambda drawable, w, h: struct.pack("=BBHIhhHHIB3xII", 130, 4, 8, drawable, 0, 0, w, h, 0xFFFFFFFF, 2, 9, 0)
