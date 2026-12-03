@@ -8,7 +8,7 @@
 # ]
 # ///
 """Taskbar light for microphone, webcam and screen-sharing use, a CSV log of every session, and an
-automatic cut-off after N minutes of continuous use. Windows 11 and Linux (KDE Plasma, Fedora).
+automatic cut-off after N minutes of continuous use. Windows 11 and Linux (KDE Plasma, GNOME).
 
 The light, in the notification area:
   - grey dot: nothing in use;
@@ -745,19 +745,35 @@ def selftest():
     direct = [{"source": 2, "client": "7", "corked": False, "properties": {}}]  # pw-record: the pid is on its client
     assert backend_linux.mic_streams(sources, direct, [{"index": 7, "properties": {"application.process.id": "321"}}]) \
         == {("microphone", "USB Camera Mic", 321)}
-    node = lambda i, name, client=None: {"id": i, "type": "PipeWire:Interface:Node",
-                                         "info": {"props": {"node.name": name, "client.id": client}}}
-    link = lambda i, out, inp: {"id": i, "type": "PipeWire:Interface:Link", "info": {"output-node-id": out, "input-node-id": inp}}
-    client = lambda i, pid: {"id": i, "type": "PipeWire:Interface:Client", "info": {"props": {"pipewire.sec.pid": pid}}}
-    dump = [node(50, "kwin-screencast-DP-1"), node(60, "webrtc-consume-stream", 70), client(70, 4321),
-            link(80, 50, 60), node(51, "kwin-screencast-thumb"), node(61, "thumb", 71), client(71, 99), link(81, 51, 61)]
-    comm = lambda pid: {4321: "firefox", 99: "plasmashell"}[pid]
-    assert backend_linux.screen_streams(dump, comm) == {("screen", "Screen capture", 4321)}
-    assert backend_linux.screen_streams(dump[:1], comm) == {("screen", "Screen capture", 0)}  # cast, client unknown
-    assert backend_linux.screen_streams(dump[1:3], comm) == set()  # no screencast node
-    kwin68 = {"id": 52, "type": "PipeWire:Interface:Node",  # as Plasma 6.8.4 dumps it: the name is in media.name
-              "info": {"props": {"node.name": "kwin_wayland", "media.name": "kwin-screencast-Virtual-1"}}}
-    assert backend_linux.screen_streams([kwin68, *dump[1:3], link(82, 52, 60)], comm) == {("screen", "Screen capture", 4321)}
+    node = lambda i, name, cls, client=None, **more: {"id": i, "type": "PipeWire:Interface:Node", "info": {"props": {
+        "node.name": name, "media.class": cls, "client.id": client, **more}}}
+    link = lambda i, out, inp, state="active": {"id": i, "type": "PipeWire:Interface:Link",
+                                                "info": {"output-node-id": out, "input-node-id": inp, "state": state}}
+    client = lambda i, pid, **more: {"id": i, "type": "PipeWire:Interface:Client",
+                                     "info": {"props": {"pipewire.sec.pid": pid, **more}}}
+    cast = "Stream/Output/Video"  # as KWin 6.8 (node.name kwin_wayland) and Mutter 51 (gnome-shell) publish screencasts
+    dump = [node(50, "kwin_wayland", cast), node(60, "webrtc-consume-stream", "Stream/Input/Video", 70), client(70, 4321),
+            link(80, 50, 60), node(51, "kwin_wayland", cast), node(61, "thumb", "Stream/Input/Video", 71), client(71, 99),
+            link(81, 51, 61)]
+    comm = {4321: "firefox", 99: "plasmashell", 555: "gst-launch-1.0", 1608: "xdg-desktop-por", 2: "kthreadd",
+            700: "firefox", 701: "firefox"}.get
+    assert backend_linux.pw_streams(dump, comm) == {("screen", "Screen capture", 4321)}  # not plasmashell's thumbnail
+    assert backend_linux.pw_streams(dump[:1], comm) == set()  # a stream nobody reads
+    assert backend_linux.pw_streams([*dump[:3], link(80, 50, 60, "paused")], comm) == set()  # no frames flow
+    gnome = [node(84, "gnome-shell", cast), node(85, "camtest", "Stream/Input/Unknown", 86), client(86, 555), link(87, 84, 85)]
+    assert backend_linux.pw_streams(gnome, comm) == {("screen", "Screen capture", 555)}
+    portal = lambda app_pid, binary: [*gnome[:2], client(86, 1608, **{  # through the portal, as Mutter 51 showed it
+        "pipewire.access": "portal", "application.process.id": app_pid, "application.process.binary": binary}), gnome[3]]
+    assert backend_linux.pw_streams(portal(555, "gst-launch-1.0"), comm) == {("screen", "Screen capture", 555)}
+    assert backend_linux.pw_streams(portal(2, "firefox"), comm, lambda: [2, 701, 700]) \
+        == {("screen", "Screen capture", 700)}  # Flatpak: PID 2 is the sandbox's; the oldest firefox on the system
+    assert backend_linux.pw_streams(portal(2, "zoom"), comm, lambda: [2, 700]) \
+        == {("screen", "Screen capture", 1608)}  # not found: the portal, for an unknown program
+    assert backend_linux.pw_streams([*gnome[:2], client(86, 1608), gnome[3]], comm) == set()  # KDE's dialog preview
+    camera = [node(81, "v4l2_input.platform-vivid.0", "Video/Source", **{"object.path": "v4l2:/dev/video-none",
+                                                                          "media.role": "Camera"}),
+              node(90, "pwcons", "Stream/Input/Unknown", 86), client(86, 555), link(91, 81, 90)]
+    assert backend_linux.pw_streams(camera, comm) == {("webcam", "/dev/video-none", 555)}  # no sysfs name: the device
     mask, area, me = 0x1FFFFF, 1920 * 1080, 0x400000  # X11: client 0x400000 reads; root is 0x1d7
     get = lambda drawable, w, h, order="=": struct.pack(order + "BBHIhhHHI", 73, 2, 5, drawable, 0, 0, w, h, 0xFFFFFFFF)
     shm = lambda drawable, w, h: struct.pack("=BBHIhhHHIB3xII", 130, 4, 8, drawable, 0, 0, w, h, 0xFFFFFFFF, 2, 9, 0)

@@ -4,7 +4,7 @@ A taskbar light that tells you, in a way you cannot miss, when a program is usin
 microphone or your webcam, or sharing your screen. It also keeps a log of every session, and
 asks you after a while whether you are still using them, turning them off if you do not answer.
 
-Windows 11 and Linux (KDE Plasma). One Python script, run with [uv](https://docs.astral.sh/uv/),
+Windows 11 and Linux (tested on KDE Plasma and GNOME). One Python script, run with [uv](https://docs.astral.sh/uv/),
 no installer and no administrator rights.
 
 ![A monitor during a video call: a magenta frame around the screen and, at the top, the message "In use", then a microphone icon and chrome.exe, then the microphone, webcam and screen icons and ms-teams.exe](docs/screenshot.jpg)
@@ -70,8 +70,11 @@ grey.**
   Desktop Duplication).
 - **Windows**: a capture by a program run as administrator, or by another user, is seen, but
   its program cannot be named or closed: it shows as "unknown program".
-- **Linux**: the light sees screen sharing through KWin's PipeWire screencast (the portal that
-  browsers, OBS and video calls use on Plasma's Wayland session). In an X11 session it sees the
+- **Linux**: on Wayland the light sees screen sharing through PipeWire, whatever the desktop:
+  the compositor (KWin, Mutter, the wlroots portal) publishes every screen or window capture as
+  a PipeWire video stream, the one the portal hands to browsers, OBS and video calls (tested on
+  Plasma 6.8 and GNOME 51). A program that publishes a video stream of its own into PipeWire
+  also counts as sharing the screen while another program reads it. In an X11 session it sees the
   programs that copy an area of at least a quarter of the screen, from the screen itself or from
   another program's window: screenshot tools, `ffmpeg -f x11grab`, and browsers sharing the whole
   screen (tested with `xwd`, ImageMagick's `import` and `ffmpeg`, not yet with a browser). It
@@ -106,15 +109,20 @@ grey.**
 - [uv](https://docs.astral.sh/uv/getting-started/installation/). It installs Python and the
   dependencies (PySide6; on Windows also pycaw and comtypes, on Linux python-xlib) the first time.
 - Windows 11.
-- Linux with PipeWire or PulseAudio and a tray that shows StatusNotifierItem icons (KDE
-  Plasma does). On Fedora: `sudo dnf install pulseaudio-utils pipewire-utils xcb-util-cursor`
-  (`pactl`, `pw-dump` for screen sharing, `pw-play` for the alarm, and the library Qt's X11
-  backend needs).
-  **The Linux part has been tested in a Plasma 6.8.4 Wayland session on Fedora 45, in a
-  virtual machine**: a virtual microphone, the kernel's virtual webcam (`vivid`), screen
-  sharing through the portal, the frame, the message, the tray icon, the question, the
-  turn-off, "Reconnect", the alarm and Quit work. X11 captures were tested only on a virtual X
-  server, since Fedora 45 has no Plasma X11 session.
+- Linux with PipeWire or PulseAudio and a tray that shows StatusNotifierItem icons. KDE
+  Plasma has one; GNOME has one only with the AppIndicator extension (Ubuntu turns it on; on
+  Fedora `sudo dnf install gnome-shell-extension-appindicator`, then
+  `gnome-extensions enable appindicatorsupport@rgcjonas.gmail.com`). Without a tray the frame,
+  the message and the question still show, but there is no icon and no menu.
+  On Fedora: `sudo dnf install pulseaudio-utils pipewire-utils xcb-util-cursor`
+  (`pactl`, `pw-dump` for the webcam and screen sharing through PipeWire, `pw-play` for the
+  alarm, and the library Qt's X11 backend needs).
+  **The Linux part has been tested on Fedora 45, in a virtual machine, in a Plasma 6.8.4
+  Wayland session and in a GNOME 51 session**: a virtual microphone, the kernel's virtual
+  webcam (`vivid`) opened directly and through PipeWire, screen sharing through the portal,
+  the frame, the message, the tray icon, the question, the turn-off and "Reconnect" work (the
+  alarm and Quit were tested on Plasma). X11 captures were tested only on a virtual X server,
+  since Fedora 45 has no X11 session.
 
 ## Run
 
@@ -156,8 +164,8 @@ In `%LOCALAPPDATA%\cam_mic_tray` on Windows, in `~/.local/state/cam_mic_tray` on
 | | Windows (`backend_windows.py`) | Linux (`backend_linux.py`) |
 | --- | --- | --- |
 | microphone in use | WASAPI audio sessions in the Active state on every capture device | PipeWire/PulseAudio recording streams (`pactl -f json list source-outputs`), monitor sources and paused streams excluded |
-| webcam in use | Media Foundation's sensor activity monitor (`MFCreateSensorActivityMonitor`) | processes holding `/dev/video*` open (`/proc/<pid>/fd`) |
-| screen shared | <ul><li>**Windows.Graphics.Capture**: the per-user service `CaptureService_<id>` runs while any capture does, and the program is the one with a thread started in `GraphicsCapture.dll`</li><li>**Desktop Duplication**: the graphics kernel's list of the processes duplicating each monitor (`D3DKMTEscape` with `D3DKMT_ESCAPE_OUTPUTDUPL_SNAPSHOT`, an idea taken from [ScreenLight](https://github.com/Zephkek/ScreenLight))</li><li>**GDI**: each read of the screen logs an event of Windows' Win32k provider (event 1, with the same `Type` as the 1-pixel read the light makes at start), received through a real-time ETW session, as ScreenLight does too</li></ul> | <ul><li>**Wayland (KWin)**: KWin's PipeWire stream nodes, named `kwin-screencast-*` (in `media.name` since KWin 6.8), and the clients linked to them (`pw-dump`)</li><li>**X11 session**: the requests that read the screen (GetImage, MIT-SHM's ShmGetImage, CopyArea from the root window), copied to the light by the X server's RECORD extension, and their process from X-Resource (python-xlib)</li></ul> |
+| webcam in use | Media Foundation's sensor activity monitor (`MFCreateSensorActivityMonitor`) | <ul><li>processes holding `/dev/video*` open (`/proc/<pid>/fd`)</li><li>programs reading a camera through PipeWire (Flatpak apps, through the camera portal): the clients with an active link from a camera node (`media.class` `Video/Source`) (`pw-dump`)</li></ul> |
+| screen shared | <ul><li>**Windows.Graphics.Capture**: the per-user service `CaptureService_<id>` runs while any capture does, and the program is the one with a thread started in `GraphicsCapture.dll`</li><li>**Desktop Duplication**: the graphics kernel's list of the processes duplicating each monitor (`D3DKMTEscape` with `D3DKMT_ESCAPE_OUTPUTDUPL_SNAPSHOT`, an idea taken from [ScreenLight](https://github.com/Zephkek/ScreenLight))</li><li>**GDI**: each read of the screen logs an event of Windows' Win32k provider (event 1, with the same `Type` as the 1-pixel read the light makes at start), received through a real-time ETW session, as ScreenLight does too</li></ul> | <ul><li>**Wayland, any desktop**: the clients with an active link from a video stream that a program publishes in PipeWire (`media.class` `Stream/Output/Video`: the screencasts of KWin, Mutter and the wlroots portal) (`pw-dump`). A client connected through the portal carries the portal's PID (`pipewire.sec.pid`), so it is named by the PID it gives itself, or, in a Flatpak sandbox, whose PIDs are its own, by the oldest process with its name. Previews do not count: Plasma's taskbar thumbnails and the share dialog of KDE's portal</li><li>**X11 session**: the requests that read the screen (GetImage, MIT-SHM's ShmGetImage, CopyArea from the root window), copied to the light by the X server's RECORD extension, and their process from X-Resource (python-xlib)</li></ul> |
 | microphone off | mute every capture device | `pactl set-source-mute` on every microphone |
 | webcam or screen sharing off | end the process (TerminateProcess) | SIGTERM to the process |
 
@@ -177,8 +185,8 @@ capture the screen every 5 seconds while a capture runs; GDI reads as Windows re
   "No, turn everything off" or the microphone's own switch.
 - A session shorter than half a second can be missed. Sessions still open when the computer
   shuts down are not logged.
-- On Linux, a program that uses the camera through the PipeWire portal (Flatpak apps) shows up
-  as `pipewire`, and is not closed: that would cut every program's sound.
+- On Linux, a Flatpak app that shares the screen or uses the camera through the portal is
+  found by its name: if several programs have that name, the oldest one is named and closed.
 - On Windows, Media Foundation may not see every camera driver or virtual camera.
 
 ## License

@@ -5,11 +5,13 @@ Microphones: the recording streams (source-outputs) of PipeWire or PulseAudio, r
 (recording what the speakers play) are not microphones and are skipped, as are paused
 (corked) ones.
 Cameras: the processes holding a /dev/video* device open (from /proc/<pid>/fd), named after
-/sys/class/video4linux/<device>/name. Only your own processes can be seen.
-Screen sharing (KDE Plasma on Wayland): KWin's PipeWire stream nodes, named kwin-screencast-* (in
-media.name since KWin 6.8, whose node.name is kwin_wayland),
-exist only while something captures the screen or a window; the programs capturing are the
-PipeWire clients linked to them (`pw-dump`, on Fedora in the package pipewire-utils).
+/sys/class/video4linux/<device>/name. Only your own processes can be seen. A program that reads a camera
+through PipeWire (Flatpak apps, through the camera portal) leaves only PipeWire holding the device: it is
+the PipeWire client linked to the camera's node (media.class Video/Source).
+Screen sharing on Wayland, whatever the desktop: the compositor (KWin, Mutter, the wlroots portal)
+publishes every screen or window capture as a PipeWire video stream (media.class Stream/Output/Video),
+which exists only while something captures; the programs capturing are the PipeWire clients linked to
+it (`pw-dump`, on Fedora in the package pipewire-utils).
 Screen reads in an X11 session: X11 has no broker, any program may read the screen. The X server's
 RECORD extension copies to us the requests that read pixels (GetImage, MIT-SHM's ShmGetImage, and
 CopyArea from the root window), and X-Resource names the process that sent them (python-xlib).
@@ -158,8 +160,9 @@ def _camera_name(device):
         return device
 
 
-def cam_streams():
-    """{("webcam", camera name, pid)} for every process holding a /dev/video* device open."""
+def cam_streams(skip=()):
+    """{("webcam", camera name, pid)} for every process holding a /dev/video* device open, but those whose name
+    starts with one of skip."""
     out = set()
     for fd_dir in Path("/proc").glob("[0-9]*/fd"):
         try:
@@ -172,46 +175,87 @@ def cam_streams():
             except OSError:
                 continue
             if target.startswith("/dev/video"):
+                if skip:
+                    try:
+                        if Path(fd_dir.parent, "comm").read_text().strip().startswith(skip):
+                            break
+                    except OSError:
+                        break
                 out.add(("webcam", _camera_name(target), int(fd_dir.parent.name)))
     return out
 
 
-def screen_streams(objs, comm=lambda pid: Path(f"/proc/{pid}/comm").read_text().strip()):
-    """{("screen", "Screen capture", pid)} from `pw-dump`: the clients linked to a KWin screencast node;
-    pid 0 if one runs but its client cannot be found."""
+def _portal_pid(client, comm, pids):
+    """The PID of a program connected to PipeWire through the portal, whose pipewire.sec.pid is the portal's own: the
+    PID the program gives itself, unless it runs in a sandbox (Flatpak), whose PIDs are not the system's: then the
+    oldest process with its name; 0 if none."""
+    binary = str(client.get("application.process.binary", ""))[:15]  # /proc/<pid>/comm keeps 15 characters
+
+    def named(pid):
+        try:
+            return bool(binary) and comm(pid) == binary
+        except OSError:
+            return False
+
+    own = int(client.get("application.process.id") or 0)
+    if own and named(own):
+        return own
+    # shortcut: the lowest PID stands for the oldest process, as a browser's main one; same-named programs are not told apart
+    return min((pid for pid in pids() if named(pid)), default=0)
+
+
+def pw_streams(objs, comm=lambda pid: Path(f"/proc/{pid}/comm").read_text().strip(),
+               pids=lambda: (int(p.name) for p in Path("/proc").glob("[0-9]*"))):
+    """From `pw-dump`, whatever the desktop: {("screen", "Screen capture", pid)} for the clients reading a video
+    stream that a program publishes (Stream/Output/Video: the screencasts of KWin, Mutter, the wlroots portal), and
+    {("webcam", camera name, pid)} for the clients reading a camera node (Video/Source). Only active links count:
+    a paused or negotiating one carries no frames, and a stream nobody reads captures nothing."""
     props = lambda o: ((o or {}).get("info") or {}).get("props") or {}
     by_id = {o.get("id"): o for o in objs}
-    # KWin 6.8 names every stream node kwin_wayland and puts kwin-screencast-<output> in media.name
-    casts = {o["id"] for o in objs if o.get("type", "").endswith(":Node")
-             and any(str(props(o).get(k, "")).startswith("kwin-screencast-") for k in ("node.name", "media.name"))}
+    nodes = [o for o in objs if o.get("type", "").endswith(":Node")]
+    casts = {o["id"] for o in nodes if props(o).get("media.class") == "Stream/Output/Video"}
+    cams = {o["id"]: _camera_name(path[5:]) if (path := str(props(o).get("object.path", ""))).startswith("v4l2:")
+            else props(o).get("node.description") or props(o).get("node.name") or "Camera"
+            for o in nodes if props(o).get("media.class") == "Video/Source"}
     out = set()
     for link in objs:
         info = link.get("info") or {}
-        if link.get("type", "").endswith(":Link") and info.get("output-node-id") in casts:
-            client = by_id.get(int(props(by_id.get(info.get("input-node-id"))).get("client.id") or -1))
-            pid = int(props(client).get("pipewire.sec.pid") or props(client).get("application.process.id") or 0)
-            try:
-                if pid and comm(pid) == "plasmashell":  # taskbar thumbnails of windows, not a capture
-                    continue
-            except OSError:
-                pass
-            out.add(("screen", "Screen capture", pid))
-    return out or ({("screen", "Screen capture", 0)} if casts else set())
+        if (not link.get("type", "").endswith(":Link") or info.get("state") != "active"
+                or (src := info.get("output-node-id")) not in casts | cams.keys()):
+            continue
+        client = props(by_id.get(int(props(by_id.get(info.get("input-node-id"))).get("client.id") or -1)))
+        pid = int(client.get("pipewire.sec.pid") or client.get("application.process.id") or 0)
+        portal = client.get("pipewire.access") == "portal"  # the connection was opened by the portal, for the program
+        if portal:
+            pid = _portal_pid(client, comm, pids) or pid
+        if src in cams:
+            out.add(("webcam", cams[src], pid))
+            continue
+        try:  # previews, not captures: Plasma's taskbar thumbnails, KDE's share dialog
+            if pid and not portal and comm(pid).startswith(("plasmashell", "xdg-desktop-por")):
+                continue
+        except OSError:
+            pass
+        out.add(("screen", "Screen capture", pid))
+    return out
 
 
-def _screens():
+def _pw():
+    """pw_streams() of the current graph; None without pw-dump (pipewire-utils not installed)."""
     try:
         dump = subprocess.run(["pw-dump"], capture_output=True, text=True, check=True, timeout=5).stdout
-    except FileNotFoundError:  # pipewire-utils not installed: screen sharing is not watched
-        return set()
-    return screen_streams(json.loads(dump))
+    except FileNotFoundError:
+        return None
+    return pw_streams(json.loads(dump))
 
 
 def sessions():
     sources = json.loads(_pactl("-f", "json", "list", "sources"))
+    pw = _pw()
+    # with pw-dump, the programs behind PipeWire's own hold on a camera are its clients: do not list PipeWire itself
     return (mic_streams(sources, json.loads(_pactl("-f", "json", "list", "source-outputs")),
-                        json.loads(_pactl("-f", "json", "list", "clients"))) | cam_streams()
-            | _screens() | _x11_screens())
+                        json.loads(_pactl("-f", "json", "list", "clients")))
+            | cam_streams(SHARED if pw is not None else ()) | (pw or set()) | _x11_screens())
 
 
 def program(pid):
