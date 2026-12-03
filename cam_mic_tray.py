@@ -49,6 +49,7 @@ import math
 import os
 import struct
 import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -784,10 +785,24 @@ def selftest():
              *reads(94, 92, **{"stream.monitor": True}), pulse(92, 3061),  # pavucontrol's level meter
              *reads(67, 54), client(54, 1225), *reads(100, 102, "paused"), pulse(102, 3080)]  # PipeWire's loopback; corked
     assert backend_linux.pw_streams(audio, comm) == {("microphone", "VirtualMic", 3069), ("microphone", "VirtualMic", 3071)}
+    easy = [audio[0], node(85, "easyeffects_source", "Audio/Source/Virtual", **{  # as EasyEffects 8.2 builds it
+                "node.description": "Easy Effects Source", "node.group": "ee_source_group"}),
+            node(89, "ee_sie_spectrum", None, 120, **{"node.group": "ee_source_group"}), client(120, 3180),
+            link(90, 63, 89), node(134, "parecord", "Stream/Input/Audio", 76), pulse(76, 3069), link(135, 85, 134)]
+    assert backend_linux.pw_streams(easy, comm) == {("microphone", "Easy Effects Source", 3069)}  # not EasyEffects
     objs = {}  # pw-dump --monitor: the whole graph, then what changed or went away
     backend_linux.graph_update(objs, [*dump[:4], {"id": 40, "type": "PipeWire:Interface:Metadata", "metadata": []}])
     backend_linux.graph_update(objs, [link(80, 50, 60, "paused"), {"id": 70, "info": None}])
     assert sorted(objs) == [40, 50, 60, 80] and objs[80]["info"]["state"] == "paused"  # metadata has no info: kept
+    with tempfile.TemporaryDirectory() as asound:  # /proc/asound, as with arecord -D hw:Loopback recording
+        for pcm, text in [("pcm0c/sub0/status", "state: RUNNING\nowner_pid   : 2192\ntrigger_time: 125.9\n"),
+                          ("pcm0c/info", "card: 0\nid: Loopback PCM\nname: Loopback PCM\n"),
+                          ("pcm1c/sub0/status", "state: RUNNING\nowner_pid   : 1224\n"),  # PipeWire, for its clients
+                          ("pcm2c/sub0/status", "closed\n")]:
+            Path(asound, "card0", pcm).parent.mkdir(parents=True, exist_ok=True)
+            Path(asound, "card0", pcm).write_text(text)
+        assert backend_linux.alsa_streams(Path(asound), {2192: "arecord", 1224: "pipewire"}.get) \
+            == {("microphone", "Loopback PCM", 2192)}
     mask, area, me = 0x1FFFFF, 1920 * 1080, 0x400000  # X11: client 0x400000 reads; root is 0x1d7
     get = lambda drawable, w, h, order="=": struct.pack(order + "BBHIhhHHI", 73, 2, 5, drawable, 0, 0, w, h, 0xFFFFFFFF)
     shm = lambda drawable, w, h: struct.pack("=BBHIhhHHIB3xII", 130, 4, 8, drawable, 0, 0, w, h, 0xFFFFFFFF, 2, 9, 0)

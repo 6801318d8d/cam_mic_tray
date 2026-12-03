@@ -1,15 +1,20 @@
 """Linux: who uses a microphone or a camera, and how to cut them off.
 
 Microphones, when PipeWire carries the sound (pipewire-pulse): the PipeWire clients with an active link
-from a microphone's node (media.class Audio/Source), as for cameras below. Level meters (pavucontrol's
-bars, the desktops' sound settings) read the microphone too, but mark their streams stream.monitor and
-are skipped, as are PipeWire's own modules (loopbacks, echo cancelling). On PulseAudio, or without
+from a microphone's node (media.class Audio/Source, or Audio/Source/Virtual as EasyEffects' microphone), as
+for cameras below. Level meters (pavucontrol's bars, the desktops' sound settings) read the microphone too,
+but mark their streams stream.monitor and are skipped, as are PipeWire's own modules (loopbacks, echo
+cancelling) and a virtual microphone's own chain (EasyEffects' filters): its readers are named instead.
+A program recording straight from a sound card (ALSA), past the sound server: the kernel gives each
+capture device's state and owner in /proc/asound/card*/pcm*c/sub*/status. On PulseAudio, or without
 pw-dump: the recording streams (source-outputs) read with `pactl -f json` (on Fedora in the package
 pulseaudio-utils), without those from a monitor source (recording what the speakers play) and the paused
 (corked) ones; on PulseAudio level meters are told apart only by the volume control's name. pactl also mutes
 the microphones.
 Cameras: the processes holding a /dev/video* device open (from /proc/<pid>/fd), named after
-/sys/class/video4linux/<device>/name. Only your own processes can be seen. A program that reads a camera
+/sys/class/video4linux/<device>/name, looked for only when inotify reports a device opened or closed (and
+every 30 seconds); devices that capture nothing (codecs, metadata nodes) are skipped, as udev's
+ID_V4L_CAPABILITIES tells. Only your own processes can be seen. A program that reads a camera
 through PipeWire (Flatpak apps, through the camera portal) leaves only PipeWire holding the device: it is
 the PipeWire client linked to the camera's node (media.class Video/Source).
 Screen sharing on Wayland, whatever the desktop: the compositor (KWin, Mutter, the wlroots portal)
@@ -23,6 +28,7 @@ Reads through other paths (Composite and OpenGL, as OBS's window capture) are no
 """
 
 import atexit
+import ctypes
 import json
 import os
 import signal
@@ -170,9 +176,21 @@ def _camera_name(device):
         return device
 
 
+def _captures(device):
+    """Whether a /dev/video* device captures video: codecs and metadata nodes do not (udev's ID_V4L_CAPABILITIES
+    has no :capture:). A device without a udev record counts."""
+    try:
+        rdev = os.stat(device).st_rdev
+        record = Path(f"/run/udev/data/c{os.major(rdev)}:{os.minor(rdev)}").read_text()
+    except OSError:
+        return True
+    caps = [line for line in record.splitlines() if line.startswith("E:ID_V4L_CAPABILITIES=")]
+    return not caps or ":capture:" in caps[0]
+
+
 def cam_streams(skip=()):
-    """{("webcam", camera name, pid)} for every process holding a /dev/video* device open, but those whose name
-    starts with one of skip."""
+    """{("webcam", camera name, pid)} for every process holding a camera's /dev/video* device open, but those whose
+    name starts with one of skip."""
     out = set()
     for fd_dir in Path("/proc").glob("[0-9]*/fd"):
         try:
@@ -184,7 +202,7 @@ def cam_streams(skip=()):
                 target = os.readlink(fd)
             except OSError:
                 continue
-            if target.startswith("/dev/video"):
+            if target.startswith("/dev/video") and _captures(target):
                 if skip:
                     try:
                         if Path(fd_dir.parent, "comm").read_text().strip().startswith(skip):
@@ -192,6 +210,85 @@ def cam_streams(skip=()):
                     except OSError:
                         break
                 out.add(("webcam", _camera_name(target), int(fd_dir.parent.name)))
+    return out
+
+
+_cams = {"watch": None, "stale": True, "at": 0.0, "skip": None, "found": set(), "unwatched": set()}
+CAM_RESCAN = 30  # seconds: a whole look now and then, for what inotify cannot tell (a device handed to another process)
+
+
+def _watch_cameras():
+    """Mark the cameras' users stale whenever a /dev/video* is opened or closed, or one appears or goes (inotify),
+    so that the processes' open files are scanned after a change instead of at every read. False if it cannot.
+    Watching a device needs read access to it, which udev grants a moment after the device appears: until then it
+    is in _cams["unwatched"], and every read scans."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    fd = libc.inotify_init1(os.O_CLOEXEC)
+
+    def watch(name):  # IN_OPEN, IN_CLOSE_WRITE, IN_CLOSE_NOWRITE
+        if libc.inotify_add_watch(fd, f"/dev/{name}".encode(), 0x20 | 0x08 | 0x10) >= 0:
+            _cams["unwatched"].discard(name)
+        else:
+            _cams["unwatched"].add(name)
+    # on /dev: IN_CREATE (a camera plugged in), IN_ATTRIB (udev granting access to it), IN_DELETE (unplugged)
+    if fd < 0 or libc.inotify_add_watch(fd, b"/dev", 0x100 | 0x004 | 0x200) < 0:
+        return False
+    for dev in Path("/dev").glob("video*"):
+        watch(dev.name)
+
+    def follow():
+        try:
+            while True:
+                data = os.read(fd, 4096)
+                while data:
+                    _, mask, _, size = struct.unpack_from("iIII", data)
+                    name = data[16:16 + size].rstrip(b"\0").decode(errors="replace")
+                    data = data[16 + size:]
+                    if size and not name.startswith("video"):  # another file of /dev
+                        continue
+                    _cams["stale"] = True  # a device used, or (with a name) one of /dev's video devices changed
+                    if mask & 0x200:
+                        _cams["unwatched"].discard(name)
+                    elif mask & (0x100 | 0x004):
+                        watch(name)
+        finally:
+            _cams["watch"] = False  # back to a scan at every read
+    threading.Thread(target=follow, daemon=True).start()
+    return True
+
+
+def _cameras(skip):
+    """cam_streams(skip), scanned again only after inotify saw a camera change, or every CAM_RESCAN seconds; at every
+    read while inotify cannot watch every camera."""
+    if _cams["watch"] is None:
+        _cams["watch"] = _watch_cameras()
+    now = time.monotonic()
+    if (not _cams["watch"] or _cams["unwatched"] or _cams["stale"] or _cams["skip"] != skip
+            or now - _cams["at"] > CAM_RESCAN):
+        _cams.update(stale=False, at=now, skip=skip)  # before the scan: a change during it makes it stale again
+        _cams["found"] = cam_streams(skip)
+    return _cams["found"]
+
+
+def alsa_streams(root=Path("/proc/asound"), comm=lambda pid: Path(f"/proc/{pid}/comm").read_text().strip()):
+    """{("microphone", capture device's name, pid)} for the programs recording straight from a sound card, past
+    PipeWire or PulseAudio (arecord -D hw:0 while the sound server keeps the card at rest): the kernel gives each
+    capture device's state and owner in /proc/asound/card*/pcm*c/sub*/status. The sound servers' own recordings
+    are skipped: their programs are seen through them."""
+    fields = lambda text: {k.strip(): v.strip() for k, v in (line.split(":", 1) for line in text.splitlines() if ":" in line)}
+    out = set()
+    for status in root.glob("card*/pcm*c/sub*/status"):
+        try:
+            state = fields(status.read_text())
+            if state.get("state") != "RUNNING":
+                continue
+            pid = int(state["owner_pid"])
+            if comm(pid).startswith(("pipewire", "pulseaudio", "jackd")):
+                continue
+            name = fields((status.parent.parent / "info").read_text()).get("name") or status.parent.parent.name
+        except (OSError, KeyError, ValueError):  # closed meanwhile, or another user's process
+            continue
+        out.add(("microphone", name, pid))
     return out
 
 
@@ -219,7 +316,9 @@ def pw_streams(objs, comm=lambda pid: Path(f"/proc/{pid}/comm").read_text().stri
     """From `pw-dump`, whatever the desktop: {("screen", "Screen capture", pid)} for the clients reading a video
     stream that a program publishes (Stream/Output/Video: the screencasts of KWin, Mutter, the wlroots portal),
     {("webcam", camera name, pid)} for the clients reading a camera node (Video/Source), and
-    {("microphone", microphone name, pid)} for those reading a microphone (Audio/Source), level meters excluded.
+    {("microphone", microphone name, pid)} for those reading a microphone (Audio/Source, or a virtual one such as
+    EasyEffects'), level meters excluded, and a virtual microphone's own chain too (EasyEffects' filters, the loopback
+    of a remapped source: nodes in its node.group or node.link-group), so that its readers are named, not the chain.
     Only active links count: a paused (corked) or negotiating one carries nothing, and a stream nobody reads
     captures nothing."""
     props = lambda o: ((o or {}).get("info") or {}).get("props") or {}
@@ -230,7 +329,8 @@ def pw_streams(objs, comm=lambda pid: Path(f"/proc/{pid}/comm").read_text().stri
             else props(o).get("node.description") or props(o).get("node.name") or "Camera"
             for o in nodes if props(o).get("media.class") == "Video/Source"}
     mics = {o["id"]: props(o).get("node.description") or props(o).get("node.name") or "Microphone"
-            for o in nodes if props(o).get("media.class") == "Audio/Source"}
+            for o in nodes if props(o).get("media.class") in ("Audio/Source", "Audio/Source/Virtual")}
+    chains = {props(by_id[i]).get(k) for i in mics for k in ("node.group", "node.link-group")} - {None}
     out = set()
     for link in objs:
         info = link.get("info") or {}
@@ -247,7 +347,8 @@ def pw_streams(objs, comm=lambda pid: Path(f"/proc/{pid}/comm").read_text().stri
             out.add(("webcam", cams[src], pid))
             continue
         if src in mics:
-            if reader.get("stream.monitor") in (True, "true"):  # a level meter
+            if (reader.get("stream.monitor") in (True, "true")  # a level meter
+                    or chains & {reader.get("node.group"), reader.get("node.link-group")}):  # a virtual microphone's chain
                 continue
             if client.get("client.api") == "pipewire-pulse":  # connected by pipewire-pulse: the program names itself
                 pid = int(client.get("application.process.id") or 0)
@@ -338,7 +439,7 @@ def sessions():
                            json.loads(_pactl("-f", "json", "list", "source-outputs")),
                            json.loads(_pactl("-f", "json", "list", "clients")))
     # with pw-dump, the programs behind PipeWire's own hold on a camera are its clients: do not list PipeWire itself
-    return out | cam_streams(SHARED if graph is not None else ())
+    return out | _cameras(SHARED if graph is not None else ()) | alsa_streams()
 
 
 def program(pid):
