@@ -769,11 +769,21 @@ def selftest():
     assert backend_linux.pw_streams([*dump[:3], link(80, 50, 60, "paused")], comm) == set()  # no frames flow
     gnome = [node(84, "gnome-shell", cast), node(85, "camtest", "Stream/Input/Unknown", 86), client(86, 555), link(87, 84, 85)]
     assert backend_linux.pw_streams(gnome, comm) == {("screen", "Screen capture", 555)}
-    portal = lambda app_pid, binary: [*gnome[:2], client(86, 1608, **{  # through the portal, as Mutter 51 showed it
-        "pipewire.access": "portal", "application.process.id": app_pid, "application.process.binary": binary}), gnome[3]]
+    portal = lambda app_pid, binary, **more: [*gnome[:2], client(86, 1608, **{  # through the portal, as Mutter 51 showed it
+        "pipewire.access": "portal", "application.process.id": app_pid, "application.process.binary": binary, **more}),
+        gnome[3]]
     assert backend_linux.pw_streams(portal(555, "gst-launch-1.0"), comm) == {("screen", "Screen capture", 555)}
     assert backend_linux.pw_streams(portal(2, "firefox"), comm, lambda: [2, 701, 700]) \
-        == {("screen", "Screen capture", 700)}  # Flatpak: PID 2 is the sandbox's; the oldest firefox on the system
+        == {("screen", "Screen capture", 1608)}  # a sandbox's PID 2, no app ID: the portal, not any firefox
+    flatpak = {"pipewire.access.portal.app_id": "org.mozilla.firefox"}  # as for GNOME Snapshot 51 from Flathub
+    found = {}
+    assert backend_linux.pw_streams(portal(2, "firefox", **flatpak), comm, lambda: [2, 701, 700],
+                                    {701: "org.mozilla.firefox"}.get, found) == {("screen", "Screen capture", 701)}  # not 700
+    assert backend_linux.pw_streams(portal(2, "firefox", **flatpak), comm, lambda: [2, 700], {}.get, found) \
+        == {("screen", "Screen capture", 701)}  # the app ended a moment before its client: still the app's
+    assert backend_linux.pw_streams(gnome[:1], comm, found=found) == set() and not found  # the client went: forgotten
+    assert backend_linux.pw_streams(portal(2, "firefox", **flatpak), comm, lambda: [2, 700], {}.get, found) \
+        == {("screen", "Screen capture", 1608)}  # no process in the app: the portal, never a same-named stranger
     assert backend_linux.pw_streams(portal(2, "zoom"), comm, lambda: [2, 700]) \
         == {("screen", "Screen capture", 1608)}  # not found: the portal, for an unknown program
     assert backend_linux.pw_streams([*gnome[:2], client(86, 1608), gnome[3]], comm) == set()  # KDE's dialog preview

@@ -292,10 +292,20 @@ def alsa_streams(root=Path("/proc/asound"), comm=lambda pid: Path(f"/proc/{pid}/
     return out
 
 
-def _portal_pid(client, comm, pids):
+def _flatpak_app(pid):
+    """The ID of the Flatpak app whose sandbox the process runs in, from the sandbox's /.flatpak-info; None outside."""
+    try:
+        info = Path(f"/proc/{pid}/root/.flatpak-info").read_text()
+    except OSError:
+        return None
+    return next((line[5:].strip() for line in info.splitlines() if line.startswith("name=")), None)
+
+
+def _portal_pid(client, comm, pids, app_of):
     """The PID of a program connected to PipeWire through the portal, whose pipewire.sec.pid is the portal's own: the
     PID the program gives itself, unless it runs in a sandbox (Flatpak), whose PIDs are not the system's: then the
-    oldest process with its name; 0 if none."""
+    oldest process with its name in the app the portal names (pipewire.access.portal.app_id); 0 if none, as while the
+    app ends (a same-named process elsewhere is never taken for it: it would be closed in its place)."""
     binary = str(client.get("application.process.binary", ""))[:15]  # /proc/<pid>/comm keeps 15 characters
 
     def named(pid):
@@ -307,12 +317,17 @@ def _portal_pid(client, comm, pids):
     own = int(client.get("application.process.id") or 0)
     if own and named(own):
         return own
-    # shortcut: the lowest PID stands for the oldest process, as a browser's main one; same-named programs are not told apart
-    return min((pid for pid in pids() if named(pid)), default=0)
+    app = client.get("pipewire.access.portal.app_id")
+    # shortcut: the lowest PID stands for the oldest process, as a browser's main one
+    return min((pid for pid in pids() if app and named(pid) and app_of(pid) == app), default=0)
+
+
+_portal_found = {}  # (client id, the PID it gives itself) -> the PID found for a client connected through the portal
 
 
 def pw_streams(objs, comm=lambda pid: Path(f"/proc/{pid}/comm").read_text().strip(),
-               pids=lambda: (int(p.name) for p in Path("/proc").glob("[0-9]*"))):
+               pids=lambda: (int(p.name) for p in Path("/proc").glob("[0-9]*")), app_of=_flatpak_app,
+               found=_portal_found):
     """From `pw-dump`, whatever the desktop: {("screen", "Screen capture", pid)} for the clients reading a video
     stream that a program publishes (Stream/Output/Video: the screencasts of KWin, Mutter, the wlroots portal),
     {("webcam", camera name, pid)} for the clients reading a camera node (Video/Source), and
@@ -320,7 +335,7 @@ def pw_streams(objs, comm=lambda pid: Path(f"/proc/{pid}/comm").read_text().stri
     EasyEffects'), level meters excluded, and a virtual microphone's own chain too (EasyEffects' filters, the loopback
     of a remapped source: nodes in its node.group or node.link-group), so that its readers are named, not the chain.
     Only active links count: a paused (corked) or negotiating one carries nothing, and a stream nobody reads
-    captures nothing."""
+    captures nothing. The PID found for a portal client is kept in `found` while the client lasts."""
     props = lambda o: ((o or {}).get("info") or {}).get("props") or {}
     by_id = {o.get("id"): o for o in objs}
     nodes = [o for o in objs if o.get("type", "").endswith(":Node")]
@@ -342,7 +357,10 @@ def pw_streams(objs, comm=lambda pid: Path(f"/proc/{pid}/comm").read_text().stri
         pid = int(client.get("pipewire.sec.pid") or client.get("application.process.id") or 0)
         portal = client.get("pipewire.access") == "portal"  # the connection was opened by the portal, for the program
         if portal:
-            pid = _portal_pid(client, comm, pids) or pid
+            key = (int(reader.get("client.id") or -1), client.get("application.process.id"))
+            if own := found.get(key) or _portal_pid(client, comm, pids, app_of):
+                found[key] = own  # an app's processes may end a moment before its client: it is still theirs
+            pid = own or pid
         if src in cams:
             out.add(("webcam", cams[src], pid))
             continue
@@ -365,6 +383,9 @@ def pw_streams(objs, comm=lambda pid: Path(f"/proc/{pid}/comm").read_text().stri
         except OSError:
             pass
         out.add(("screen", "Screen capture", pid))
+    for key in found.keys() - {(o.get("id"), props(o).get("application.process.id")) for o in objs
+                               if o.get("type", "").endswith(":Client")}:
+        del found[key]
     return out
 
 
