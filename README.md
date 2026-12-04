@@ -9,7 +9,7 @@ no installer and no administrator rights.
 
 ![A monitor during a video call: a magenta frame around the screen and, at the top, the message "In use", then a microphone icon and chrome.exe, then the microphone, webcam and screen icons and ms-teams.exe](docs/screenshot.jpg)
 
-Not every way of capturing the screen can be seen: read [What it cannot see](#what-it-cannot-see).
+Not every way of capturing the screen can be seen: [What it sees](#what-it-sees) says which are.
 
 ## What it does
 
@@ -52,6 +52,49 @@ Not every way of capturing the screen can be seen: read [What it cannot see](#wh
 Menu: "Settings...", "Reconnect microphone, webcam and screen", "Open log", "Quit". Quitting,
 and the next start after a crash, also reconnect.
 
+## What it sees
+
+✅ seen, ❌ not seen, ❓ not tested. How each is read: [How it works](#how-it-works); the gaps:
+[What it cannot see](#what-it-cannot-see).
+
+| | Microphone | Webcam | Screen sharing |
+| --- | --- | --- | --- |
+| **Windows 11** | ✅ any program recording through Windows' audio engine (WASAPI, and the APIs built on it: DirectShow, Media Foundation, WinMM)<br>❓ ASIO drivers, which bypass the audio engine | ✅ any program using a camera through Media Foundation or DirectShow<br>❓ virtual cameras and some drivers | ✅ Windows.Graphics.Capture<br>✅ Desktop Duplication (DXGI)<br>✅ GDI reads of the screen (BitBlt, PrintWindow) with the account in Performance Log Users, or the light run as administrator; ❌ otherwise<br>❌ GDI reads of a window's own image (OBS's window capture, BitBlt method)<br>✅ a capture by a program run as administrator or by another user, without its name |
+| **Linux, Wayland** | ✅ through PipeWire<br>✅ through PulseAudio<br>✅ straight from the sound card (ALSA)<br>(level meters do not count) | ✅ `/dev/video*` opened directly<br>✅ through PipeWire (the camera portal: Flatpak apps) | ✅ through PipeWire, on any desktop: the portal's screen casts (browsers, OBS, video calls)<br>✅ wlr-screencopy on niri<br>✅ wlr-screencopy on Hyprland, without the program's name<br>❌ wlr-screencopy on sway, labwc and river |
+| **Linux, X11** | as on Wayland | as on Wayland | ✅ GetImage, MIT-SHM and CopyArea of a quarter of the screen or more<br>❌ Composite or OpenGL capture (OBS's window capture), a browser sharing one window<br>❌ an X server without the RECORD extension |
+| **macOS** | ❌ not supported | ❌ not supported | ❌ not supported |
+
+Screen reads (GDI, X11, screencopy) count once they last 3 seconds, so a single screenshot does
+not light the tray (setting "Screen reads count after").
+
+### Programs tested
+
+| System | Program | Microphone | Webcam | Screen sharing |
+| --- | --- | --- | --- | --- |
+| Windows 11 (build 26300) | Microsoft Teams | ✅ | ✅ | ✅ Desktop Duplication |
+| | Chrome 158 and Edge 158, sharing the screen or a window (as Meet, Discord and Zoom do in a browser) | | | ✅ Windows.Graphics.Capture; Chrome's share picker reads the screen for its thumbnails, so the light comes on as soon as it opens |
+| | Firefox 159, sharing the screen | | | ✅ Desktop Duplication |
+| | OBS 33: Display Capture (DXGI and Windows 10 methods), Window Capture (Windows 10 method) | | | ✅ Desktop Duplication, Windows.Graphics.Capture |
+| | OBS 33: Window Capture, BitBlt method | | | ❌ |
+| | ffmpeg: `dshow`, `gfxcapture`, `ddagrab`, `gdigrab` | ✅ | ✅ | ✅ Windows.Graphics.Capture, Desktop Duplication, GDI |
+| | .NET `CopyFromScreen` | | | ✅ GDI |
+| | Thunderbird and Firefox opening a page | | | a single GDI read: not counted, as intended |
+| Fedora 45, KDE Plasma 6.8.4 (Wayland) | `parecord` and `pw-record` (a paused recording does not count) | ✅ | | |
+| | `arecord` straight from a sound card (ALSA) | ✅ | | |
+| | EasyEffects' microphone, with a program recording from it | ✅ the program | | |
+| | pavucontrol's level meters | not counted, as intended | | |
+| | `ffmpeg` on a webcam (`/dev/video0`); a GStreamer program on it through PipeWire | | ✅ | |
+| | a screen cast through the portal (GStreamer) | | | ✅ |
+| | the taskbar's window thumbnails | | | not counted, as intended |
+| Fedora 45, GNOME 51 | the programs above, and the level meter of GNOME's sound settings (not counted) | ✅ | ✅ | ✅ |
+| | GNOME Snapshot from Flathub | | ✅ | |
+| Fedora 45, niri 26.04 | `wayvnc` with a VNC client connected | | | ✅ |
+| Fedora 45, Hyprland 0.57 | `wf-recorder` | | | ✅ without the program's name |
+| | `grim` (one screenshot) | | | not counted, as intended |
+| Virtual X server (Xvfb) | `xwd`, ImageMagick's `import`, `ffmpeg -f x11grab` | | | ✅ |
+
+Not tested yet: AnyDesk, TeamViewer, and the desktop apps of Zoom and Discord.
+
 ## What it cannot see
 
 Some programs capture the screen in ways that leave nothing a normal user can read: no
@@ -59,18 +102,19 @@ service starts, no event is logged, no device is opened. **While they capture, t
 grey.**
 
 - **Windows**: the light sees captures made through Windows.Graphics.Capture and through
-  Desktop Duplication (DXGI), the two ways browsers and Teams share the screen (tested with
-  ffmpeg's `gfxcapture` and `ddagrab`). Programs that copy the screen with GDI (BitBlt), for
+  Desktop Duplication (DXGI), the ways browsers, Teams and OBS capture the screen (Chrome and
+  Edge use the first, Firefox and Teams the second). Programs that copy the screen with GDI (BitBlt), for
   example `ffmpeg -f gdigrab` or .NET's `CopyFromScreen`, are seen only if Windows lets the
   light read its event traces: when your account is in the "Performance Log Users" group, or
   when the light runs as administrator. The settings show whether your account is in the group
   (Detection, "Programs that copy the screen with GDI"), and if it is not, "Join the group" adds
   it, once you approve Windows' administrator prompt; then sign out and in again. (By hand, as
   administrator: `net localgroup "Performance Log Users" <your user name> /add`.) Without it,
-  GDI captures are not seen, and `errors.log` says so once. Remote-desktop and
-  recording tools (AnyDesk, TeamViewer, OBS, some Zoom modes) may use any of the three ways:
-  **we have not tested them**, nor Meet or Discord. Teams' screen sharing is seen (through
-  Desktop Duplication).
+  GDI captures are not seen, and `errors.log` says so once. A GDI copy of a window's own
+  image (OBS's Window Capture with the BitBlt method) is never seen: Windows logs no event for
+  it, unlike a copy of the screen. AnyDesk, TeamViewer, and the desktop apps of Zoom and
+  Discord **have not been tested yet**; Meet, Discord and Zoom in a browser are seen, since
+  the browser captures.
 - **Windows**: a capture by a program run as administrator, or by another user, is seen, but
   its program cannot be named or closed: it shows as "unknown program".
 - **Linux**: on Wayland the light sees screen sharing through PipeWire, whatever the desktop:

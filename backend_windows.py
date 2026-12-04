@@ -12,13 +12,14 @@ not used. Its privacy toggle ("Value" = "Deny") is not used either: set in the r
 neither stopped a running stream nor blocked a new one.
 
 Screen sharing, three ways:
-  - Windows.Graphics.Capture (the Snipping Tool, OBS, some browsers' window sharing) runs the
+  - Windows.Graphics.Capture (the Snipping Tool, OBS, Chrome's and Edge's sharing) runs the
     per-user service CaptureService_<LUID> while any program captures the screen or a window;
     the programs capturing are those with a thread started inside GraphicsCapture.dll;
-  - DXGI Desktop Duplication (WebRTC's whole-screen sharing in browsers and Teams, ffmpeg
+  - DXGI Desktop Duplication (Firefox's and Teams' screen sharing, OBS's display capture, ffmpeg
     ddagrab): the graphics kernel lists the processes duplicating each output in its
     output-duplication snapshot (D3DKMTEscape, D3DKMT_ESCAPE_OUTPUTDUPL_SNAPSHOT, d3dkmthk.h);
-  - GDI (BitBlt from the screen, ffmpeg gdigrab, .NET CopyFromScreen): each read logs a Win32k
+  - GDI (BitBlt from the screen, PrintWindow, ffmpeg gdigrab, .NET CopyFromScreen; not a BitBlt from a
+    window's own DC, as OBS's window capture does, which logs nothing): each read logs a Win32k
     ETW event (provider Microsoft-Windows-Win32k, event 1) whose Type field is the one our own
     1-pixel read logs at start. Reading those events takes an ETW session, which Windows allows
     to administrators and to members of the Performance Log Users group; for anyone else GDI
