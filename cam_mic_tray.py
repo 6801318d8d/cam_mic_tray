@@ -125,6 +125,24 @@ def steady(first, current, now, seconds):
     return {key for key in current if key[1] not in READS or now - first[key] >= seconds}
 
 
+def gdi_state(member, admin, joined, warning):
+    """The settings' row on GDI captures (Windows): the light, its text, and whether to offer joining
+    Performance Log Users. member, admin: in_group() now; joined: backend JOINED; warning: backend WARNING."""
+    yes, no = '<span style="color:#1e8e3e">\u2714</span> ', '<span style="color:#d93025">\u2718</span> '
+    if member:
+        return yes + "In the group", warning or "Your account is in the Performance Log Users group, so Windows lets " \
+            "the light read its event traces and see them.", False
+    if joined == 0:
+        return yes + "Added", "Your account is now in the Performance Log Users group. Sign out and sign in again: " \
+            "the light sees them from then on.", False
+    why = ("You refused Windows' administrator prompt. " if joined == 1223
+           else f"Joining failed (error {joined}). " if joined else "")
+    now = ("The light runs as administrator, so it sees them now. " if admin and not warning
+           else "The light does not see them now. ")
+    return no + "Not in the group", why + now + "Without administrator rights, it sees them only if your account is " \
+        "in the Performance Log Users group: joining asks for an administrator's approval, then sign out and in.", True
+
+
 def log(rows):
     DIR.mkdir(parents=True, exist_ok=True)
     new = not LOG.exists()
@@ -466,6 +484,16 @@ class SettingsDialog(QDialog):
                  "sharing it once they keep reading this long. Thunderbird and Firefox read it once whenever they open "
                  "a page; a screenshot is a single read.",
                  self.read_seconds)
+        if sys.platform == "win32":  # GDI reads need Performance Log Users (or administrator rights)
+            self.gdi_light, self.gdi_text, self.join = QLabel(), text("", -1, secondary=True), QPushButton("Join the group")
+            control = QWidget()
+            line = QHBoxLayout(control)
+            line.setContentsMargins(0, 0, 0, 0)
+            line.addWidget(self.gdi_light)
+            line.addWidget(self.join)
+            self.row(card, "Programs that copy the screen with GDI", self.gdi_text, control)
+            self.join.clicked.connect(self.join_group)
+            self.show_gdi()
         scroll = QScrollArea(widgetResizable=True, frameShape=QFrame.Shape.NoFrame,
                              horizontalScrollBarPolicy=Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroll.setWidget(content)
@@ -508,14 +536,37 @@ class SettingsDialog(QDialog):
         line.setSpacing(16)
         words.setSpacing(2)
         words.addWidget(text(title))
-        if description:
-            words.addWidget(text(description, -1, secondary=True))
+        if description:  # a text, or a label to change later
+            words.addWidget(description if isinstance(description, QLabel) else text(description, -1, secondary=True))
         line.addLayout(words, 1)
         line.setAlignment(words, Qt.AlignmentFlag.AlignVCenter)  # title and description stay together
         line.addWidget(control, 0, Qt.AlignmentFlag.AlignVCenter)
         control.setAccessibleName(title)
         card.layout().addWidget(row)
         return row
+
+    def show_gdi(self):
+        light, words, offer = gdi_state(backend.in_group(backend.PERF_LOG_USERS), backend.in_group(backend.ADMINISTRATORS),
+                                        backend.JOINED, backend.WARNING)
+        self.gdi_light.setText(light)
+        self.gdi_text.setText(words)
+        self.join.setVisible(offer)
+
+    def join_group(self):
+        """Windows' administrator prompt, in a thread of its own: the light keeps going while it waits."""
+        self.join.setEnabled(False)
+        backend.JOINED = None
+        worker = threading.Thread(target=backend.join_perf_log_users, args=(int(self.winId()),), daemon=True)
+        worker.start()
+        wait = QTimer(self, interval=300)
+
+        def done():
+            if not worker.is_alive():
+                wait.stop()
+                self.join.setEnabled(True)
+                self.show_gdi()
+        wait.timeout.connect(done)
+        wait.start()
 
     def paint(self, button, label):
         colour = QColor(self.colours[label])
@@ -858,6 +909,12 @@ def selftest():
         assert backend.gdi_read(0x80000007, 0x80000007) and not backend.gdi_read(0x80000007, None)
         assert not backend.gdi_read(0x7, 0x80000007)
         assert backend.gdi_readers({1: 100.0, 2: 90.0}, 100.0 + backend.GDI_SECONDS - 0.5) == {1}
+        assert isinstance(backend.in_group(backend.PERF_LOG_USERS), bool) and backend.user_sid().startswith("S-1-5-")
+        member, added, refused, admin = (gdi_state(*a) for a in ((True, False, None, None), (False, False, 0, None),
+                                                                    (False, False, 1223, None), (False, True, None, None)))
+        assert "In the group" in member[0] and not member[2] and "Added" in added[0] and not added[2]
+        assert refused[2] and refused[1].startswith("You refused") and "runs as administrator" in admin[1] and admin[2]
+        assert gdi_state(True, False, None, "refused (error 8)")[1] == "refused (error 8)"  # the session's own error
     first, mic, read = {}, ("microphone", "Mic", 1), ("screen", "GDI", 2)
     assert steady(first, {mic, read}, 10.0, 3) == {mic}  # a screen read counts only once it keeps going...
     assert steady(first, {mic, read}, 12.9, 3) == {mic}

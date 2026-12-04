@@ -63,9 +63,11 @@ grey.**
   ffmpeg's `gfxcapture` and `ddagrab`). Programs that copy the screen with GDI (BitBlt), for
   example `ffmpeg -f gdigrab` or .NET's `CopyFromScreen`, are seen only if Windows lets the
   light read its event traces: when your account is in the "Performance Log Users" group, or
-  when the light runs as administrator. To join the group, run once, as administrator,
-  `net localgroup "Performance Log Users" <your user name> /add`, then sign out and in again.
-  Without it, GDI captures are not seen, and `errors.log` says so once. Remote-desktop and
+  when the light runs as administrator. The settings show whether your account is in the group
+  (Detection, "Programs that copy the screen with GDI"), and if it is not, "Join the group" adds
+  it, once you approve Windows' administrator prompt; then sign out and in again. (By hand, as
+  administrator: `net localgroup "Performance Log Users" <your user name> /add`.) Without it,
+  GDI captures are not seen, and `errors.log` says so once. Remote-desktop and
   recording tools (AnyDesk, TeamViewer, OBS, some Zoom modes) may use any of the three ways:
   **we have not tested them**, nor Meet or Discord. Teams' screen sharing is seen (through
   Desktop Duplication).

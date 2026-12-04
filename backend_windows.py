@@ -22,10 +22,12 @@ Screen sharing, three ways:
     ETW event (provider Microsoft-Windows-Win32k, event 1) whose Type field is the one our own
     1-pixel read logs at start. Reading those events takes an ETW session, which Windows allows
     to administrators and to members of the Performance Log Users group; for anyone else GDI
-    reads are not seen (WARNING says so).
+    reads are not seen (WARNING says so). join_perf_log_users() adds the account to the group,
+    through Windows' administrator prompt; it counts from the next sign-in.
 """
 
 import atexit
+import base64
 import ctypes
 import os
 import signal
@@ -57,6 +59,7 @@ advapi32.CloseServiceHandle.argtypes = [HANDLE]
 psapi = ctypes.WinDLL("psapi", use_last_error=True)
 psapi.EnumProcessModulesEx.argtypes = [HANDLE, POINTER(HMODULE), DWORD, POINTER(DWORD), DWORD]
 psapi.GetModuleBaseNameW.argtypes = [HANDLE, HMODULE, LPWSTR, DWORD]
+shell32 = ctypes.WinDLL("shell32", use_last_error=True)
 ntdll = ctypes.WinDLL("ntdll")
 ntdll.NtQueryInformationThread.argtypes = [HANDLE, c_int, c_void_p, ULONG, c_void_p]
 
@@ -456,6 +459,83 @@ def _calibrate():
         screen = user32.GetDC(None)
         gdi32.GetPixel(screen, 0, 0)
         user32.ReleaseDC(None, screen)
+
+
+PERF_LOG_USERS, ADMINISTRATORS = "S-1-5-32-559", "S-1-5-32-544"  # by SID: Windows translates their names
+JOINED = None  # join_perf_log_users(): None not asked, 0 added (counts from the next sign-in), else why not
+
+
+class SHELLEXECUTEINFO(ctypes.Structure):  # SHELLEXECUTEINFOW
+    _fields_ = [("size", DWORD), ("mask", ULONG), ("hwnd", HANDLE), ("verb", LPCWSTR), ("file", LPCWSTR),
+                ("parameters", LPCWSTR), ("directory", LPCWSTR), ("show", c_int), ("instance", HANDLE),
+                ("idlist", c_void_p), ("class_", LPCWSTR), ("hkey", HANDLE), ("hotkey", DWORD), ("icon", HANDLE),
+                ("process", HANDLE)]
+
+
+assert ctypes.sizeof(SHELLEXECUTEINFO) == 112
+shell32.ShellExecuteExW.argtypes = [POINTER(SHELLEXECUTEINFO)]
+kernel32.GetCurrentProcess.restype = HANDLE
+kernel32.WaitForSingleObject.argtypes = [HANDLE, DWORD]
+kernel32.GetExitCodeProcess.argtypes = [HANDLE, POINTER(DWORD)]
+kernel32.LocalFree.argtypes = [c_void_p]
+advapi32.OpenProcessToken.argtypes = [HANDLE, DWORD, POINTER(HANDLE)]
+advapi32.GetTokenInformation.argtypes = [HANDLE, c_int, c_void_p, DWORD, POINTER(DWORD)]
+advapi32.ConvertSidToStringSidW.argtypes = [c_void_p, POINTER(c_void_p)]
+advapi32.ConvertStringSidToSidW.argtypes = [LPCWSTR, POINTER(c_void_p)]
+advapi32.CheckTokenMembership.argtypes = [HANDLE, c_void_p, POINTER(BOOL)]
+
+
+def in_group(sid):
+    """Whether this process's token holds the group: joined before the latest sign-in, directly or through another
+    group (INTERACTIVE, for one); Administrators only when the light runs elevated."""
+    group, member = c_void_p(), BOOL()
+    if not advapi32.ConvertStringSidToSidW(sid, byref(group)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        if not advapi32.CheckTokenMembership(None, group, byref(member)):
+            raise ctypes.WinError(ctypes.get_last_error())
+    finally:
+        kernel32.LocalFree(group)
+    return bool(member.value)
+
+
+def user_sid():
+    """The SID of the account the light runs as, such as S-1-5-21-...-1001."""
+    token, user, size, text = HANDLE(), ctypes.create_string_buffer(256), DWORD(), c_void_p()
+    advapi32.OpenProcessToken(kernel32.GetCurrentProcess(), 0x8, byref(token))  # TOKEN_QUERY
+    try:
+        if not advapi32.GetTokenInformation(token, 1, user, 256, byref(size)):  # TokenUser: the SID's address, the SID
+            raise ctypes.WinError(ctypes.get_last_error())
+    finally:
+        kernel32.CloseHandle(token)
+    advapi32.ConvertSidToStringSidW(c_void_p.from_buffer(user), byref(text))
+    try:
+        return ctypes.wstring_at(text.value)
+    finally:
+        kernel32.LocalFree(text)
+
+
+def join_perf_log_users(hwnd=None):
+    """Add this account to Performance Log Users through Windows' administrator prompt (UAC), which shows over the
+    window hwnd. Waits for the answer, so call it outside the interface's thread; JOINED gets the outcome: 0 added or
+    already a member, 1223 the prompt refused, else an error code."""
+    global JOINED
+    # the SID is ours: an administrator approving for a standard account runs the command as the administrator
+    script = (f"try {{ Add-LocalGroupMember -SID {PERF_LOG_USERS} -Member {user_sid()} -ErrorAction Stop }} "
+              "catch { if ($_.FullyQualifiedErrorId -notlike 'MemberExists*') { exit 1 } }")
+    comtypes.CoInitializeEx(comtypes.COINIT_APARTMENTTHREADED)  # ShellExecuteEx may use COM
+    info = SHELLEXECUTEINFO(size=ctypes.sizeof(SHELLEXECUTEINFO), mask=0x40, hwnd=hwnd, verb="runas",  # NOCLOSEPROCESS
+                            file="powershell.exe", show=0,  # SW_HIDE
+                            parameters="-NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand "
+                                       + base64.b64encode(script.encode("utf-16-le")).decode())
+    if not shell32.ShellExecuteExW(byref(info)):
+        JOINED = ctypes.get_last_error()
+        return
+    kernel32.WaitForSingleObject(info.process, 0xFFFFFFFF)
+    code = DWORD()
+    kernel32.GetExitCodeProcess(info.process, byref(code))
+    kernel32.CloseHandle(info.process)
+    JOINED = code.value
 
 
 _mic_names = {}  # endpoint id -> friendly name
