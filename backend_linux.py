@@ -24,7 +24,10 @@ it (`pw-dump`, on Fedora in the package pipewire-utils).
 Captures that do not pass through PipeWire (wlr-screencopy and the like: grim, wf-recorder, wayvnc) are known
 only to the compositor: niri (26.04 or later) reports them with the program's PID on its event stream
 ($NIRI_SOCKET), Hyprland reports each capture session's start and stop on its event socket (.socket2.sock),
-without the program. Other compositors (sway, labwc, river) report nothing.
+without the program. Other compositors (sway, labwc, river) report nothing to anyone (river only to its window
+manager), so there the only sign is the program: this user's processes whose program or libraries carry
+wlr-screencopy's code (grim, wf-recorder, wayvnc, wl-mirror), but the compositors and the portal; a program
+that serves TCP (wayvnc) counts only while a connection is open.
 Screen reads in an X11 session: X11 has no broker, any program may read the screen. The X server's
 RECORD extension copies to us the requests that read pixels (GetImage, MIT-SHM's ShmGetImage, and
 CopyArea from the root window), and X-Resource names the process that sent them (python-xlib).
@@ -34,6 +37,7 @@ Reads through other paths (Composite and OpenGL, as OBS's window capture) are no
 import atexit
 import ctypes
 import json
+import mmap
 import os
 import signal
 import socket
@@ -526,6 +530,106 @@ def _compositor_screens(seen):
     return wm_screens(_wm["niri"], _wm["hypr"], seen)
 
 
+SCREENCOPY = (b"zwlr_screencopy_manager_v1", b"zwlr_export_dmabuf_manager_v1")  # interface names, in the code of
+# every program that captures through them; not ext_image_copy_capture_manager_v1, which alacritty and
+# xwayland-satellite carry too (Rust's protocol crate brings every staging protocol)
+_carriers = {}  # (device, inode) -> whether the file carries one of SCREENCOPY
+_programs = {}  # pid -> (its program, from /proc/<pid>/exe; whether it may capture): read again after an exec
+
+
+def carries(path):
+    """Whether the file (a program, a library) carries wlr-screencopy's code; each file is read once."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return False
+    key = st.st_dev, st.st_ino
+    if key not in _carriers:
+        try:
+            with open(path, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m:
+                _carriers[key] = any(m.find(name) >= 0 for name in SCREENCOPY)
+        except (OSError, ValueError):  # ValueError: an empty file
+            _carriers[key] = False
+    return _carriers[key]
+
+
+def _sockets(pid):
+    """The inodes of the process's sockets, as /proc/net/* gives them."""
+    out = set()
+    try:
+        for fd in os.listdir(f"/proc/{pid}/fd"):
+            try:
+                target = os.readlink(f"/proc/{pid}/fd/{fd}")
+            except OSError:
+                continue
+            if target.startswith("socket:["):
+                out.add(target[8:-1])
+    except OSError:
+        pass
+    return out
+
+
+def _may_capture(pid):
+    """Whether the process's program or a library it loaded carries wlr-screencopy's code, and it is neither the
+    portal (its captures are PipeWire streams) nor a compositor (it owns a listening Wayland socket; niri carries
+    the code without libwayland-server)."""
+    try:
+        if Path(f"/proc/{pid}/comm").read_text().startswith(SHARED):
+            return False
+        with open(f"/proc/{pid}/maps") as f:  # address, permissions, offset, device, inode, file
+            maps = [line.split(maxsplit=5) for line in f]
+    except OSError:
+        return False
+    files = {m[5].rstrip("\n") for m in maps if len(m) == 6 and m[1][2] == "x" and m[5].startswith("/")}
+    if not (carries(f"/proc/{pid}/exe") or any(map(carries, files))):
+        return False
+    with open("/proc/net/unix") as f:  # listening (flags 00010000) sockets named wayland-N
+        servers = {u[6] for u in map(str.split, f) if len(u) == 8 and u[3] == "00010000"
+                   and u[7].rsplit("/", 1)[-1].startswith("wayland-")}
+    return not _sockets(pid) & servers
+
+
+def serving(sockets, tcp):
+    """Whether a program with these sockets counts: not a TCP server (wayvnc) waiting with no connection open.
+    tcp: socket inode -> state, "0A" listening, "01" established."""
+    states = {tcp[s] for s in sockets if s in tcp}
+    return "0A" not in states or "01" in states
+
+
+def _tcp_states():
+    out = {}
+    for table in ("/proc/net/tcp", "/proc/net/tcp6"):
+        try:
+            with open(table) as f:
+                out.update((t[9], t[3]) for t in map(str.split, f.readlines()[1:]))
+        except OSError:
+            pass
+    return out
+
+
+def screencopy_programs():
+    """{("screen", "Screencopy", pid)} for this user's programs that may capture through wlr-screencopy (see
+    _may_capture). It sees programs, not captures: one that carries the code counts while it runs (swaylock-effects
+    with --screenshots, OBS with the wlrobs plugin). Another user's processes refuse /proc/<pid>/exe: skipped."""
+    live = set()
+    for name in os.listdir("/proc"):
+        if name.isdigit():
+            live.add(pid := int(name))
+            try:
+                exe = os.readlink(f"/proc/{name}/exe")
+            except OSError:
+                continue
+            if _programs.get(pid, (None,))[0] != exe:  # a new process, or one that ran another program (exec)
+                _programs[pid] = exe, pid != os.getpid() and _may_capture(pid)
+    for pid in _programs.keys() - live:
+        del _programs[pid]
+    found = [pid for pid, (_, may) in _programs.items() if may]
+    tcp = _tcp_states() if found else {}
+    return {("screen", "Screencopy", pid) for pid in found if serving(_sockets(pid), tcp)}
+
+
+# GNOME's Mutter and KDE's KWin offer no wlr-screencopy: no scan there
+WLR = not {"GNOME", "KDE"} & set(os.environ.get("XDG_CURRENT_DESKTOP", "").split(":"))
 _sound_on_pipewire = None  # whether pipewire-pulse is the sound server, not PulseAudio (Ubuntu 22.04 runs both)
 
 
@@ -534,8 +638,8 @@ def sessions():
     graph = _pw()
     if _sound_on_pipewire is None:
         _sound_on_pipewire = "PipeWire" in json.loads(_pactl("-f", "json", "info")).get("server_name", "")
-    out = (graph or set()) | _x11_screens()
-    out |= _compositor_screens(out)
+    out = (graph or set()) | _x11_screens() | (screencopy_programs() if WLR else set())
+    out |= _compositor_screens(out)  # before it the programs found, so Hyprland's capture gets a name
     if graph is None or not _sound_on_pipewire:  # PulseAudio, or no pw-dump: the microphones from pactl
         out |= mic_streams(json.loads(_pactl("-f", "json", "list", "sources")),
                            json.loads(_pactl("-f", "json", "list", "source-outputs")),

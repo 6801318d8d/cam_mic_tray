@@ -864,6 +864,14 @@ def selftest():
     assert backend_linux.wm_screens(casts, {}, set()) == {("screen", "Screencopy", 3125)}  # PipeWire's: from the graph
     backend_linux.niri_update(casts, {"CastStopped": {"stream_id": 1}})
     assert backend_linux.wm_screens(casts, {}, set()) == set()
+    with tempfile.TemporaryDirectory() as d:  # wlr-screencopy's code, in a program or a library
+        for name, data in (("grim", b"\0zwlr_screencopy_manager_v1\0"), ("foot", b"\0wl_shm\0"), ("empty", b"")):
+            Path(d, name).write_bytes(data)
+        assert backend_linux.carries(Path(d, "grim")) and not backend_linux.carries(Path(d, "foot"))
+        assert not backend_linux.carries(Path(d, "empty")) and not backend_linux.carries(Path(d, "gone"))
+    tcp = {"10": "0A", "20": "0A", "21": "01", "30": "01"}  # wayvnc waiting, wayvnc serving, a client
+    assert backend_linux.serving(set(), tcp) and backend_linux.serving({"30"}, tcp)
+    assert not backend_linux.serving({"10", "99"}, tcp) and backend_linux.serving({"20", "21"}, tcp)
     shares = {}  # Hyprland 0.57's event socket, as grim, wf-recorder and wayvnc showed it
     for line in ["screencast>>1,monitor", "screencastv2>>1,monitor,Virtual-1", "screencastv2>>1,region,Virtual-1",
                  "screencastv2>>1,region,Virtual-1", "screencastv2>>0,region,Virtual-1", "workspace>>2"]:

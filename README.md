@@ -4,7 +4,7 @@ A taskbar light that tells you, in a way you cannot miss, when a program is usin
 microphone or your webcam, or sharing your screen. It also keeps a log of every session, and
 asks you after a while whether you are still using them, turning them off if you do not answer.
 
-Windows 11 and Linux (tested on KDE Plasma and GNOME). One Python script, run with [uv](https://docs.astral.sh/uv/),
+Windows 11 and Linux (tested on KDE Plasma, GNOME, sway, labwc, river, niri and Hyprland). One Python script, run with [uv](https://docs.astral.sh/uv/),
 no installer and no administrator rights.
 
 ![A monitor during a video call: a magenta frame around the screen and, at the top, the message "In use", then a microphone icon and chrome.exe, then the microphone, webcam and screen icons and ms-teams.exe](docs/screenshot.jpg)
@@ -60,7 +60,7 @@ and the next start after a crash, also reconnect.
 | | Microphone | Webcam | Screen sharing |
 | --- | --- | --- | --- |
 | **Windows 11** | ✅ any program recording through Windows' audio engine (WASAPI, and the APIs built on it: DirectShow, Media Foundation, WinMM)<br>❓ ASIO drivers, which bypass the audio engine | ✅ any program using a camera through Media Foundation or DirectShow<br>❓ virtual cameras and some drivers | ✅ Windows.Graphics.Capture<br>✅ Desktop Duplication (DXGI)<br>✅ GDI reads of the screen (BitBlt, PrintWindow) with the account in Performance Log Users, or the light run as administrator; ❌ otherwise<br>❌ GDI reads of a window's own image (OBS's window capture, BitBlt method)<br>✅ a capture by a program run as administrator or by another user, without its name |
-| **Linux, Wayland** | ✅ through PipeWire<br>✅ through PulseAudio<br>✅ straight from the sound card (ALSA)<br>(level meters do not count) | ✅ `/dev/video*` opened directly<br>✅ through PipeWire (the camera portal: Flatpak apps) | ✅ through PipeWire, on any desktop: the portal's screen casts (browsers, OBS, video calls)<br>✅ wlr-screencopy on niri<br>✅ wlr-screencopy on Hyprland, without the program's name<br>❌ wlr-screencopy on sway, labwc and river |
+| **Linux, Wayland** | ✅ through PipeWire<br>✅ through PulseAudio<br>✅ straight from the sound card (ALSA)<br>(level meters do not count) | ✅ `/dev/video*` opened directly<br>✅ through PipeWire (the camera portal: Flatpak apps) | ✅ through PipeWire, on any desktop: the portal's screen casts (browsers, OBS, video calls)<br>✅ wlr-screencopy (`grim`, `wf-recorder`, `wayvnc`, `wl-mirror`) on sway, labwc, river, niri and Hyprland: a program that carries its code counts while it runs<br>❓ a program that captures only through the newer ext-image-copy-capture |
 | **Linux, X11** | as on Wayland | as on Wayland | ✅ GetImage, MIT-SHM and CopyArea of a quarter of the screen or more<br>❌ Composite or OpenGL capture (OBS's window capture), a browser sharing one window<br>❌ an X server without the RECORD extension |
 | **macOS** | ❌ not supported | ❌ not supported | ❌ not supported |
 
@@ -79,6 +79,7 @@ not light the tray (setting "Screen reads count after").
 | | ffmpeg: `dshow`, `gfxcapture`, `ddagrab`, `gdigrab` | ✅ | ✅ | ✅ Windows.Graphics.Capture, Desktop Duplication, GDI |
 | | .NET `CopyFromScreen` | | | ✅ GDI |
 | | Thunderbird and Firefox opening a page | | | a single GDI read: not counted, as intended |
+| | Zoom Workplace 7.1.9, in Zoom's test meeting (which does not allow sharing) | ✅ | ✅ | ❓ |
 | Fedora 45, KDE Plasma 6.8.4 (Wayland) | `parecord` and `pw-record` (a paused recording does not count) | ✅ | | |
 | | `arecord` straight from a sound card (ALSA) | ✅ | | |
 | | EasyEffects' microphone, with a program recording from it | ✅ the program | | |
@@ -88,12 +89,15 @@ not light the tray (setting "Screen reads count after").
 | | the taskbar's window thumbnails | | | not counted, as intended |
 | Fedora 45, GNOME 51 | the programs above, and the level meter of GNOME's sound settings (not counted) | ✅ | ✅ | ✅ |
 | | GNOME Snapshot from Flathub | | ✅ | |
-| Fedora 45, niri 26.04 | `wayvnc` with a VNC client connected | | | ✅ |
-| Fedora 45, Hyprland 0.57 | `wf-recorder` | | | ✅ without the program's name |
+| Fedora 45, sway 1.12, labwc 0.20.2, river 0.5.1, niri 26.04 (nested in GNOME) | `wayvnc` with a VNC client connected | | | ✅ |
+| | `wf-recorder`, also started by a shell's `exec`; `wl-mirror` (not on niri, where they do not start in the VM) | | | ✅ |
+| | `wayvnc` with no client connected; a terminal (`foot`) | | | not counted, as intended |
+| | `grim` (one screenshot) | | | not counted, as intended |
+| Fedora 45, Hyprland 0.57 | `wf-recorder` | | | ✅ (tested before the light looked for the programs: without the program's name) |
 | | `grim` (one screenshot) | | | not counted, as intended |
 | Virtual X server (Xvfb) | `xwd`, ImageMagick's `import`, `ffmpeg -f x11grab` | | | ✅ |
 
-Not tested yet: AnyDesk, TeamViewer, and the desktop apps of Zoom and Discord.
+Not tested yet: AnyDesk, TeamViewer, Discord's desktop app, and screen sharing in Zoom's desktop app.
 
 ## What it cannot see
 
@@ -112,20 +116,28 @@ grey.**
   administrator: `net localgroup "Performance Log Users" <your user name> /add`.) Without it,
   GDI captures are not seen, and `errors.log` says so once. A GDI copy of a window's own
   image (OBS's Window Capture with the BitBlt method) is never seen: Windows logs no event for
-  it, unlike a copy of the screen. AnyDesk, TeamViewer, and the desktop apps of Zoom and
-  Discord **have not been tested yet**; Meet, Discord and Zoom in a browser are seen, since
-  the browser captures.
+  it, unlike a copy of the screen. AnyDesk, TeamViewer, Discord's desktop app and screen
+  sharing in Zoom's desktop app **have not been tested yet**; Meet, Discord and Zoom in a
+  browser are seen, since the browser captures.
 - **Windows**: a capture by a program run as administrator, or by another user, is seen, but
   its program cannot be named or closed: it shows as "unknown program".
 - **Linux**: on Wayland the light sees screen sharing through PipeWire, whatever the desktop:
   the compositor (KWin, Mutter, the wlroots portal) publishes every screen or window capture as
   a PipeWire video stream, the one the portal hands to browsers, OBS and video calls (tested on
   Plasma 6.8 and GNOME 51). Captures that bypass PipeWire (wlr-screencopy: `grim`, `wf-recorder`,
-  `wayvnc`) are seen on niri 26.04 or later, with their program, and on Hyprland, as an "unknown
-  program" (Hyprland does not say which, and reports a capture only while it copies frames: a
-  VNC server showing a still screen is not seen); on sway, labwc and river they are not seen. A program that publishes a video stream of its own into PipeWire
-  also counts as sharing the screen while another program reads it. In an X11 session it sees the
-  programs that copy an area of at least a quarter of the screen, from the screen itself or from
+  `wayvnc`, `wl-mirror`) are reported by niri 26.04 or later and, without the program, by
+  Hyprland; sway, labwc and river report them to no one (river only to its window manager, which
+  may pass them on). So the light also looks for the programs themselves: your processes whose
+  program or libraries carry wlr-screencopy's code, apart from the compositor and the portal. It
+  sees programs, not captures: such a program counts while it runs, even when it is not
+  capturing at that moment (`swaylock-effects` with `--screenshots`, OBS with the `wlrobs`
+  plugin); a VNC server counts only while a client is connected; and `wf-recorder` keeps
+  counting after Ctrl-C until it exits, which on a still screen waits for something to move. A
+  program that captures only through the newer ext-image-copy-capture protocol is not looked
+  for, since many programs that never capture carry its code (`alacritty`, for one). A program
+  that publishes a video stream of its own into PipeWire also counts as sharing the screen
+  while another program reads it. In an X11 session it sees the programs that copy an area of
+  at least a quarter of the screen, from the screen itself or from
   another program's window: screenshot tools, `ffmpeg -f x11grab`, and browsers sharing the whole
   screen (tested with `xwd`, ImageMagick's `import` and `ffmpeg`, not yet with a browser). It
   does not see programs that read the screen another way, such as OBS's window capture
@@ -174,8 +186,9 @@ grey.**
   out) and through EasyEffects, a virtual sound card (`snd-aloop`) recorded straight from ALSA,
   the kernel's virtual
   webcam (`vivid`) opened directly and through PipeWire, GNOME Snapshot from Flathub on that
-  webcam, screen sharing through the portal, `wayvnc` on niri 26.04 and `wf-recorder` and `grim`
-  on Hyprland 0.57 (niri nested in GNOME, Hyprland on the virtual GPU), the frame, the message, the tray icon, the question, the turn-off and "Reconnect" work (the
+  webcam, screen sharing through the portal, `wayvnc`, `wf-recorder` and `wl-mirror` on sway 1.12,
+  labwc 0.20.2 and river 0.5.1, `wayvnc` on niri 26.04 (these nested in GNOME), `wf-recorder` and
+  `grim` on Hyprland 0.57 (on the virtual GPU), the frame, the message, the tray icon, the question, the turn-off and "Reconnect" work (the
   alarm and Quit were tested on Plasma). X11 captures were tested only on a virtual X server,
   since Fedora 45 has no X11 session.
 
@@ -220,7 +233,7 @@ In `%LOCALAPPDATA%\cam_mic_tray` on Windows, in `~/.local/state/cam_mic_tray` on
 | --- | --- | --- |
 | microphone in use | WASAPI audio sessions in the Active state on every capture device | <ul><li>**PipeWire**: the clients with an active link from a microphone node (`media.class` `Audio/Source`, or `Audio/Source/Virtual` as EasyEffects' microphone) (`pw-dump`). Level meters (streams marked `stream.monitor`: pavucontrol's bars, GNOME's sound settings) and PipeWire's own loopbacks do not count, nor do paused streams, nor a virtual microphone's own chain (EasyEffects' filters, nodes in its `node.group` or `node.link-group`), so the program reading the virtual microphone is named. A program connected through pipewire-pulse is named by the PID it gives itself</li><li>**straight from the sound card (ALSA)**, past PipeWire or PulseAudio: the capture devices in the `RUNNING` state and their owner (`/proc/asound/card*/pcm*c/sub*/status`), the sound servers' own recordings excluded</li><li>**PulseAudio, or without `pw-dump`**: the recording streams (`pactl -f json list source-outputs`), monitor sources, paused streams and level meters excluded (PulseAudio does not mark them: they go by the name of the volume control, `application.id`, as in GNOME Shell and plasma-pa)</li></ul> |
 | webcam in use | Media Foundation's sensor activity monitor (`MFCreateSensorActivityMonitor`) | <ul><li>processes holding a camera's `/dev/video*` open (`/proc/<pid>/fd`), looked for only when inotify reports a device opened or closed, and every 30 seconds; devices that capture nothing (codecs, metadata nodes) skipped, as udev's `ID_V4L_CAPABILITIES` tells</li><li>programs reading a camera through PipeWire (Flatpak apps, through the camera portal): the clients with an active link from a camera node (`media.class` `Video/Source`) (`pw-dump`)</li></ul> |
-| screen shared | <ul><li>**Windows.Graphics.Capture**: the per-user service `CaptureService_<id>` runs while any capture does, and the program is the one with a thread started in `GraphicsCapture.dll`</li><li>**Desktop Duplication**: the graphics kernel's list of the processes duplicating each monitor (`D3DKMTEscape` with `D3DKMT_ESCAPE_OUTPUTDUPL_SNAPSHOT`, an idea taken from [ScreenLight](https://github.com/Zephkek/ScreenLight))</li><li>**GDI**: each read of the screen logs an event of Windows' Win32k provider (event 1, with the same `Type` as the 1-pixel read the light makes at start), received through a real-time ETW session, as ScreenLight does too</li></ul> | <ul><li>**Wayland, any desktop**: the clients with an active link from a video stream that a program publishes in PipeWire (`media.class` `Stream/Output/Video`: the screencasts of KWin, Mutter and the wlroots portal) (`pw-dump`). A client connected through the portal carries the portal's PID (`pipewire.sec.pid`), so it is named by the PID it gives itself, or, in a Flatpak sandbox, whose PIDs are its own, by the oldest process with its name in the app the portal names (`pipewire.access.portal.app_id`, matched with the sandbox's `/.flatpak-info`); otherwise it is shown as the portal, which is never closed. Previews do not count: Plasma's taskbar thumbnails and the share dialog of KDE's portal</li><li>**niri and Hyprland**, captures that bypass PipeWire (wlr-screencopy): niri's event stream (`$NIRI_SOCKET`: `CastStartedOrChanged` with kind `WlrScreencopy`, `is_active` and the program's `pid`); Hyprland's event socket (`.socket2.sock`: `screencastv2` with each capture session's start and stop, no program), shown as an unknown program while no PipeWire screencast runs. Like GDI and X11 reads, these count once they last the time set in the settings (3 seconds), so a screenshot does not</li><li>**X11 session**: the requests that read the screen (GetImage, MIT-SHM's ShmGetImage, CopyArea from the root window), copied to the light by the X server's RECORD extension, and their process from X-Resource (python-xlib)</li></ul> |
+| screen shared | <ul><li>**Windows.Graphics.Capture**: the per-user service `CaptureService_<id>` runs while any capture does, and the program is the one with a thread started in `GraphicsCapture.dll`</li><li>**Desktop Duplication**: the graphics kernel's list of the processes duplicating each monitor (`D3DKMTEscape` with `D3DKMT_ESCAPE_OUTPUTDUPL_SNAPSHOT`, an idea taken from [ScreenLight](https://github.com/Zephkek/ScreenLight))</li><li>**GDI**: each read of the screen logs an event of Windows' Win32k provider (event 1, with the same `Type` as the 1-pixel read the light makes at start), received through a real-time ETW session, as ScreenLight does too</li></ul> | <ul><li>**Wayland, any desktop**: the clients with an active link from a video stream that a program publishes in PipeWire (`media.class` `Stream/Output/Video`: the screencasts of KWin, Mutter and the wlroots portal) (`pw-dump`). A client connected through the portal carries the portal's PID (`pipewire.sec.pid`), so it is named by the PID it gives itself, or, in a Flatpak sandbox, whose PIDs are its own, by the oldest process with its name in the app the portal names (`pipewire.access.portal.app_id`, matched with the sandbox's `/.flatpak-info`); otherwise it is shown as the portal, which is never closed. Previews do not count: Plasma's taskbar thumbnails and the share dialog of KDE's portal</li><li>**niri and Hyprland**, captures that bypass PipeWire (wlr-screencopy): niri's event stream (`$NIRI_SOCKET`: `CastStartedOrChanged` with kind `WlrScreencopy`, `is_active` and the program's `pid`); Hyprland's event socket (`.socket2.sock`: `screencastv2` with each capture session's start and stop, no program), shown as an unknown program while no PipeWire screencast runs nor a program below is found</li><li>**wlr-screencopy, on any desktop but GNOME and KDE** (whose compositors do not offer it): your processes whose program or loaded libraries (`/proc/<pid>/maps`) carry the interface name `zwlr_screencopy_manager_v1` or `zwlr_export_dmabuf_manager_v1`, apart from the compositor (the owner of a listening Wayland socket in `/proc/net/unix`) and the portal; a TCP server (`wayvnc`) counts only while a connection is established (`/proc/net/tcp`). Each file is read once, a process again when it runs another program (`exec`). The only sign of these captures on sway, labwc and river, which report them to no one. Like GDI and X11 reads, they count once they last the time set in the settings (3 seconds), so a screenshot does not</li><li>**X11 session**: the requests that read the screen (GetImage, MIT-SHM's ShmGetImage, CopyArea from the root window), copied to the light by the X server's RECORD extension, and their process from X-Resource (python-xlib)</li></ul> |
 | microphone off | mute every capture device | `pactl set-source-mute` on every microphone; SIGTERM to the programs recording straight from the sound card (ALSA) |
 | webcam or screen sharing off | end the process (TerminateProcess) | SIGTERM to the process |
 
