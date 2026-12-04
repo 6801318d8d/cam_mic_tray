@@ -93,7 +93,8 @@ not light the tray (setting "Screen reads count after").
 | | `wf-recorder`, also started by a shell's `exec`; `wl-mirror` (not on niri, where they do not start in the VM) | | | ✅ |
 | | `wayvnc` with no client connected; a terminal (`foot`) | | | not counted, as intended |
 | | `grim` (one screenshot) | | | not counted, as intended |
-| Fedora 45, Hyprland 0.57 | `wf-recorder` | | | ✅ (tested before the light looked for the programs: without the program's name) |
+| Fedora 45, Hyprland 0.57 | `wayvnc` with a VNC client connected; `wf-recorder`, also started by a shell's `exec`; `wl-mirror` | | | ✅ |
+| | `wayvnc` with no client connected; a terminal (`foot`) | | | not counted, as intended |
 | | `grim` (one screenshot) | | | not counted, as intended |
 | Virtual X server (Xvfb) | `xwd`, ImageMagick's `import`, `ffmpeg -f x11grab` | | | ✅ |
 
@@ -187,7 +188,7 @@ grey.**
   the kernel's virtual
   webcam (`vivid`) opened directly and through PipeWire, GNOME Snapshot from Flathub on that
   webcam, screen sharing through the portal, `wayvnc`, `wf-recorder` and `wl-mirror` on sway 1.12,
-  labwc 0.20.2 and river 0.5.1, `wayvnc` on niri 26.04 (these nested in GNOME), `wf-recorder` and
+  labwc 0.20.2 and river 0.5.1, `wayvnc` on niri 26.04 (these nested in GNOME), the same and
   `grim` on Hyprland 0.57 (on the virtual GPU), the frame, the message, the tray icon, the question, the turn-off and "Reconnect" work (the
   alarm and Quit were tested on Plasma). X11 captures were tested only on a virtual X server,
   since Fedora 45 has no X11 session.
