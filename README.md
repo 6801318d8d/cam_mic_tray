@@ -80,6 +80,7 @@ not light the tray (setting "Screen reads count after").
 | | .NET `CopyFromScreen` | | | ✅ GDI |
 | | Thunderbird and Firefox opening a page | | | a single GDI read: not counted, as intended |
 | | Zoom Workplace 7.1.9, in Zoom's test meeting (which does not allow sharing) | ✅ | ✅ | ❓ |
+| | AnyDesk 9.8.5 (not installed), an incoming session accepted without administrator rights | | | ✅ Desktop Duplication, and GDI for a moment when it switches monitor |
 | Fedora 45, KDE Plasma 6.8.4 (Wayland) | `parecord` and `pw-record` (a paused recording does not count) | ✅ | | |
 | | `arecord` straight from a sound card (ALSA) | ✅ | | |
 | | EasyEffects' microphone, with a program recording from it | ✅ the program | | |
@@ -98,7 +99,8 @@ not light the tray (setting "Screen reads count after").
 | | `grim` (one screenshot) | | | not counted, as intended |
 | Virtual X server (Xvfb) | `xwd`, ImageMagick's `import`, `ffmpeg -f x11grab` | | | ✅ |
 
-Not tested yet: AnyDesk, TeamViewer, Discord's desktop app, and screen sharing in Zoom's desktop app.
+Not tested yet: TeamViewer, Discord's desktop app, screen sharing in Zoom's desktop app, and an
+installed AnyDesk, which runs as a Windows service.
 
 ## What it cannot see
 
@@ -107,8 +109,8 @@ service starts, no event is logged, no device is opened. **While they capture, t
 grey.**
 
 - **Windows**: the light sees captures made through Windows.Graphics.Capture and through
-  Desktop Duplication (DXGI), the ways browsers, Teams and OBS capture the screen (Chrome and
-  Edge use the first, Firefox and Teams the second). Programs that copy the screen with GDI (BitBlt), for
+  Desktop Duplication (DXGI), the ways browsers, Teams, OBS and AnyDesk capture the screen (Chrome and
+  Edge use the first, Firefox, Teams and AnyDesk the second). Programs that copy the screen with GDI (BitBlt), for
   example `ffmpeg -f gdigrab` or .NET's `CopyFromScreen`, are seen only if Windows lets the
   light read its event traces: when your account is in the "Performance Log Users" group, or
   when the light runs as administrator. The settings show whether your account is in the group
@@ -117,7 +119,7 @@ grey.**
   administrator: `net localgroup "Performance Log Users" <your user name> /add`.) Without it,
   GDI captures are not seen, and `errors.log` says so once. A GDI copy of a window's own
   image (OBS's Window Capture with the BitBlt method) is never seen: Windows logs no event for
-  it, unlike a copy of the screen. AnyDesk, TeamViewer, Discord's desktop app and screen
+  it, unlike a copy of the screen. TeamViewer, Discord's desktop app and screen
   sharing in Zoom's desktop app **have not been tested yet**; Meet, Discord and Zoom in a
   browser are seen, since the browser captures.
 - **Windows**: a capture by a program run as administrator, or by another user, is seen, but
