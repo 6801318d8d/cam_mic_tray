@@ -36,7 +36,7 @@ Not every way of capturing the screen can be seen: [What it sees](#what-it-sees)
   is in use.
 - **Log**: one row per session in `cam_mic_log.csv`, with start, stop, seconds, device type,
   device name and the program's path.
-- **Question after N minutes**: after N minutes of continuous use of the microphone, the
+- **Question after N minutes** (off by default): after N minutes of continuous use of the microphone, the
   webcam or screen sharing, a window on top of the others asks "Are you still using them?"
   with a countdown. It does not take the keyboard, so a key typed elsewhere cannot answer it.
   - "Yes, I am using them" starts the N minutes again.
@@ -46,8 +46,9 @@ Not every way of capturing the screen can be seen: [What it sees](#what-it-sees)
     recording straight from the sound card, which the mute does not reach), as is any program
     that turns them on later, until you choose "Reconnect microphone, webcam and screen" in the
     menu.
-  - Settings (left click on the icon, or menu "Settings..."): N minutes (default 10) or
-    never, X seconds (default 30).
+  - Settings (left click on the icon, or menu "Settings..."): switch it on, then N minutes
+    (10 suggested) and X seconds (default 30). It is off by default because it closes the
+    program of a video call that lasts longer than N minutes, unless you answer "Yes".
 
 Menu: "Settings...", "Reconnect microphone, webcam and screen", "Open log", "Quit". Quitting,
 and the next start after a crash, also reconnect.

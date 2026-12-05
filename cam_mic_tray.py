@@ -8,7 +8,7 @@
 # ]
 # ///
 """Taskbar light for microphone, webcam and screen-sharing use, a CSV log of every session, and an
-automatic cut-off after N minutes of continuous use. Windows 11 and Linux (KDE Plasma, GNOME).
+optional cut-off after N minutes of continuous use. Windows 11 and Linux (KDE Plasma, GNOME).
 
 The light, in the notification area:
   - grey dot: nothing in use;
@@ -25,7 +25,7 @@ The light, in the notification area:
     looks like "all off".
 Menu: Settings, Reconnect microphone, webcam and screen, Open log, Quit. A left click opens the settings.
 
-Question and cut-off (settings: after N minutes, default 10, or never; X seconds, default 30):
+Question and cut-off (settings: off by default; after N minutes, 10 suggested; X seconds, default 30):
 after N minutes of continuous use of the microphone, the webcam or screen sharing, a window on top of the
 others asks "Are you still using them?" with a countdown. "Yes" starts the N minutes again; "No",
 closing the window, or no answer within X seconds turns everything off:
@@ -80,7 +80,8 @@ DIR = (Path(os.environ["LOCALAPPDATA"]) if sys.platform == "win32"
        else Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state")) / "cam_mic_tray"
 LOG, SETTINGS, ERRORS, ALARM = (DIR / "cam_mic_log.csv", DIR / "settings.json", DIR / "errors.log",
                                 DIR / "alarm.wav")
-DEFAULTS = {"ask_after_minutes": 10, "answer_seconds": 30,  # minutes: None = never ask, never cut
+DEFAULTS = {"ask_after_minutes": None, "answer_seconds": 30,  # minutes: None = never ask, never cut
+            # off by default: closing the program of a video call surprises whoever did not switch it on
             "frame": True, "frame_px": 16, "frame_pulse": True, "frame_colours": COLOURS, "note": True,
             "alarm": False, "alarm_minutes": 5,
             "screen_read_seconds": 3,  # screen reads (GDI, X11, screencopy) count as sharing once they last this long
@@ -430,7 +431,7 @@ class SettingsDialog(QDialog):
         self.frame, self.pulse, self.note = (Switch(checked=settings[key]) for key in ("frame", "frame_pulse", "note"))
         self.ask = Switch(checked=minutes is not None)
         self.px = QSpinBox(minimum=1, maximum=50, value=settings["frame_px"], suffix=" px")
-        self.minutes = QSpinBox(minimum=1, maximum=24 * 60, value=minutes or DEFAULTS["ask_after_minutes"], suffix=" minutes")
+        self.minutes = QSpinBox(minimum=1, maximum=24 * 60, value=minutes or 10, suffix=" minutes")  # 10: offered when it is switched on
         self.seconds = QSpinBox(minimum=5, maximum=600, value=settings["answer_seconds"], suffix=" seconds")
         self.alarm = Switch(checked=settings["alarm"])
         self.alarm.toggled.connect(lambda on: on and backend.play(alarm_sound()))  # let it be heard once
@@ -937,14 +938,17 @@ def selftest():
     assert alarm_due(t0 + five, False, t1, 5) == (False, None)  # nothing in use, or the alarm off
     with wave.open(str(alarm_sound())) as f:
         assert f.getnframes() == round(1.2 * f.getframerate())
-    custom = {**DEFAULTS, "ask_after_minutes": None, "frame": False, "frame_px": 12, "frame_pulse": False,
+    custom = {**DEFAULTS, "ask_after_minutes": 25, "frame": False, "frame_px": 12, "frame_pulse": False,
               "alarm": True, "alarm_minutes": 3, "screen_read_seconds": 0,
               "frame_colours": {**COLOURS, "CAM": "#00ff00"}, "note": False}
     for settings in (DEFAULTS, custom):  # the settings window gives back what it was given
         assert {**settings, **SettingsDialog(settings).values()} == settings
     seen = []
     dialog = SettingsDialog(DEFAULTS, seen.append)
-    dialog.ask.click()  # a switch saves at once and greys out the rows that depend on it
+    assert not dialog.minutes.parentWidget().isEnabled()  # the question is off by default
+    dialog.ask.click()  # a switch saves at once and enables the rows that depend on it
+    assert seen[-1]["ask_after_minutes"] == 10 and dialog.minutes.parentWidget().isEnabled()
+    dialog.ask.click()
     assert seen[-1]["ask_after_minutes"] is None and not dialog.minutes.parentWidget().isEnabled()
     reader = threading.Thread(target=poll, daemon=True)  # as in the light: a thread of its own
     reader.start()
